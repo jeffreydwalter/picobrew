@@ -15,6 +15,7 @@ import (
 	"github.com/jeffreydwalter/picobrew-pico-pro-firmware/server/internal/device"
 	"github.com/jeffreydwalter/picobrew-pico-pro-firmware/server/internal/domain"
 	"github.com/jeffreydwalter/picobrew-pico-pro-firmware/server/internal/firmware"
+	"github.com/jeffreydwalter/picobrew-pico-pro-firmware/server/internal/stockfirmware"
 	"github.com/jeffreydwalter/picobrew-pico-pro-firmware/server/internal/usbservice"
 )
 
@@ -34,6 +35,17 @@ var endpoints = []endpoint{
 	{"DELETE", "/stock-picos/{machine}", "Forget a stock Pico and its recipe menu", nil},
 	{"POST", "/stock-picos/{machine}/recipes", "Preview or publish saved library revisions on a factory Pico menu", map[string]any{"recipes": []map[string]any{{"recipe_id": "saved-recipe", "revision": 1}}, "publish": false}},
 	{"DELETE", "/stock-picos/{machine}/recipes/{recipe_id}", "Unpublish one recipe from a factory Pico menu", nil},
+	{"GET", "/stock-z-sync", "List stock Z modules and recent firmware check-ins", nil},
+	{"POST", "/stock-z-sync", "Enroll a stock Z module that has checked in", map[string]any{"uid": "240ac41d9ae4", "name": "Z by sink"}},
+	{"DELETE", "/stock-z-sync/{machine}", "Forget a stock Z module and its synced recipe menu", nil},
+	{"POST", "/stock-z-sync/{machine}/recipes", "Preview or publish library recipes to a stock Z module’s dial menu", map[string]any{"recipes": []map[string]any{{"recipe_id": "saved-recipe", "revision": 1}}, "publish": false}},
+	{"DELETE", "/stock-z-sync/{machine}/recipes/{recipe_id}", "Remove a recipe from a stock Z module’s dial menu", nil},
+	{"GET", "/stock-z-sync/{machine}/firmware", "Read the module’s reported firmware and stock update offer", nil},
+	{"PUT", "/stock-z-sync/{machine}/firmware", "Offer the verified OEM 0.0.119 update to this idle module", map[string]any{"uid": "240ac41d9ae4", "from_version": "0.0.116", "to_version": "0.0.119", "confirm_idle": true}},
+	{"DELETE", "/stock-z-sync/{machine}/firmware", "Withdraw this module’s stock firmware offer", nil},
+	{"GET", "/stock-z-firmware-images", "List factory Z application images and their local archive status", nil},
+	{"PUT", "/stock-z-firmware-images/{version}", "Save a verified factory Z application image in the Hub", nil},
+	{"GET", "/stock-z-firmware-images/{version}/download", "Download a saved factory Z application image", nil},
 	{"GET", "/stock-z-programs", "List registered factory Z modules", nil},
 	{"POST", "/stock-z-programs", "Identify and register a local Z Program Maker", map[string]any{"name": "Z module", "base_url": "http://192.168.1.50"}},
 	{"DELETE", "/stock-z-programs/{machine}", "Forget a factory Z module", nil},
@@ -169,15 +181,14 @@ func (r *schemaRegistry) describe(t reflect.Type) schemaMap {
 		fields = func(structure reflect.Type) {
 			for i := 0; i < structure.NumField(); i++ {
 				field := structure.Field(i)
-				if field.PkgPath != "" {
-					continue
-				}
 				parts := strings.Split(field.Tag.Get("json"), ",")
 				name := parts[0]
 				if name == "-" {
 					continue
 				}
 				if field.Anonymous && name == "" {
+					// encoding/json exposes the exported fields of an embedded
+					// struct even when the embedded type is unexported.
 					embedded := field.Type
 					if embedded.Kind() == reflect.Pointer {
 						embedded = embedded.Elem()
@@ -186,6 +197,9 @@ func (r *schemaRegistry) describe(t reflect.Type) schemaMap {
 						fields(embedded)
 						continue
 					}
+				}
+				if field.PkgPath != "" {
+					continue
 				}
 				if name == "" {
 					name = field.Name
@@ -363,7 +377,7 @@ func buildSchemas() schemaMap {
 }
 
 func addStockBrewerSchemas(r *schemaRegistry) {
-	for _, value := range []any{stockPicoBrewer{}, stockPicoDiagnostics{}, stockZProgramMachine{}, stockZState{}, stockZProgramReview{}} {
+	for _, value := range []any{stockPicoBrewer{}, stockPicoDiagnostics{}, stockZProgramMachine{}, stockZState{}, stockZProgramReview{}, stockZSyncSummary{}, stockZSyncSighting{}, stockZSyncReview{}, stockZSyncFirmwareView{}, stockZFirmwareImageCatalog{}, stockZFirmwareImageView{}} {
 		r.describe(reflect.TypeOf(value))
 	}
 	uid := schemaMap{"type": "string", "pattern": "^[0-9A-Fa-f]{32}$"}
@@ -393,6 +407,28 @@ func addStockBrewerSchemas(r *schemaRegistry) {
 	r.values["StockPicoMenuResult"] = schemaObject(schemaMap{
 		"items": schemaArray(schemaRef("stockPicoItem")), "published": boolSchema(), "review_hash": hash,
 	}, "items", "published", "review_hash")
+	zUID := schemaMap{"type": "string", "pattern": "^[0-9a-fA-F]{12}$", "description": "The module’s 12 hexadecimal digits from its stock check-in."}
+	r.values["StockZSyncInput"] = schemaObject(schemaMap{"uid": zUID, "name": schemaMap{"type": "string", "minLength": 1, "maxLength": 80}}, "uid", "name")
+	r.values["StockZSyncList"] = schemaObject(schemaMap{
+		"machines": schemaArray(schemaRef("stockZSyncSummary")), "recent": schemaArray(schemaRef("stockZSyncSighting")),
+	}, "machines", "recent")
+	zSyncSelection := schemaArray(schemaObject(schemaMap{"recipe_id": stringSchema(), "revision": revision}, "recipe_id", "revision"))
+	zSyncSelection["minItems"] = 1
+	r.values["StockZSyncMenuInput"] = schemaMap{"oneOf": []any{
+		schemaObject(schemaMap{"recipes": zSyncSelection, "publish": schemaMap{"type": "boolean", "enum": []bool{false}, "default": false}}, "recipes"),
+		schemaObject(schemaMap{"recipes": zSyncSelection, "publish": schemaMap{"type": "boolean", "enum": []bool{true}}, "review_hash": hash}, "recipes", "publish", "review_hash"),
+	}, "description": "Preview the selected recipe revisions for the module, then resubmit the same selection with the returned review hash to publish."}
+	r.values["StockZSyncMenuResult"] = schemaObject(schemaMap{
+		"items": schemaArray(schemaRef("stockZSyncReview")), "published": boolSchema(), "review_hash": hash,
+	}, "items", "published", "review_hash")
+	r.values["StockZSyncFirmwareInput"] = schemaObject(schemaMap{
+		"uid": zUID, "from_version": schemaMap{"type": "string", "enum": []string{stockZUpdateFrom}},
+		"to_version": schemaMap{"type": "string", "enum": []string{stockZUpdateTo}}, "confirm_idle": schemaMap{"type": "boolean", "enum": []bool{true}},
+	}, "uid", "from_version", "to_version", "confirm_idle")
+	r.properties("stockZSyncFirmwareView")["state"] = schemaMap{
+		"type": "string", "enum": []string{"unavailable", "available", "offered", "reported", "confirmed", "expired", "withdrawn"},
+		"description": "Reported means the Hub returned the download address. Confirmed means a later check-in reported the target version.",
+	}
 	r.values["StockZRegistrationInput"] = schemaObject(schemaMap{
 		"base_url": schemaMap{"type": "string", "format": "uri", "description": "HTTP URL on port 80 at a private IPv4 address on a network directly attached to the Hub."},
 		"name":     schemaMap{"type": "string", "maxLength": 80, "default": "Pico Z"},
@@ -517,6 +553,12 @@ func operationParameters(e endpoint) []any {
 		params = append(params, schemaMap{"name": name, "in": "query", "description": description, "required": false, "schema": schema})
 	}
 	switch e.path {
+	case "/stock-z-firmware-images/{version}", "/stock-z-firmware-images/{version}/download":
+		var versions []string
+		for _, image := range stockfirmware.ZApplications() {
+			versions = append(versions, image.Version())
+		}
+		params[0].(schemaMap)["schema"] = schemaMap{"type": "string", "enum": versions}
 	case "/brew-groups/{group}":
 		if e.method == "DELETE" {
 			query("revision", "Current group revision.", schemaMap{"type": "integer", "minimum": 1})
@@ -571,6 +613,12 @@ func requestSchema(e endpoint) (schemaMap, bool) {
 		name = "StockPicoInput"
 	case "/stock-picos/{machine}/recipes":
 		name = "StockPicoMenuInput"
+	case "/stock-z-sync":
+		name = "StockZSyncInput"
+	case "/stock-z-sync/{machine}/recipes":
+		name = "StockZSyncMenuInput"
+	case "/stock-z-sync/{machine}/firmware":
+		name = "StockZSyncFirmwareInput"
 	case "/stock-z-programs":
 		name = "StockZRegistrationInput"
 	case "/stock-z-programs/{machine}/recipes":
@@ -676,6 +724,10 @@ func successResponses(e endpoint) schemaMap {
 	code := "200"
 	description := "Successful response"
 	switch e.path {
+	case "/stock-z-firmware-images":
+		schema = schemaRef("stockZFirmwareImageCatalog")
+	case "/stock-z-firmware-images/{version}":
+		schema = schemaRef("stockZFirmwareImageView")
 	case "/stock-picos":
 		if e.method == "GET" {
 			schema = schemaRef("StockPicoList")
@@ -683,11 +735,25 @@ func successResponses(e endpoint) schemaMap {
 			code = "201"
 			schema = schemaRef("stockPicoBrewer")
 		}
-	case "/stock-picos/{machine}", "/stock-picos/{machine}/recipes/{recipe_id}", "/stock-z-programs/{machine}":
+	case "/stock-picos/{machine}", "/stock-picos/{machine}/recipes/{recipe_id}", "/stock-z-programs/{machine}", "/stock-z-sync/{machine}", "/stock-z-sync/{machine}/recipes/{recipe_id}":
 		code = "204"
 		description = "Registration or menu entry removed."
 	case "/stock-picos/{machine}/recipes":
 		schema = schemaRef("StockPicoMenuResult")
+	case "/stock-z-sync":
+		if e.method == "GET" {
+			schema = schemaRef("StockZSyncList")
+		} else {
+			record := schemaMap{"application/json": schemaMap{"schema": schemaRef("stockZSyncSummary")}}
+			return schemaMap{
+				"200": schemaMap{"description": "This module is already enrolled.", "content": record},
+				"201": schemaMap{"description": "Module enrolled.", "content": record},
+			}
+		}
+	case "/stock-z-sync/{machine}/recipes":
+		schema = schemaRef("StockZSyncMenuResult")
+	case "/stock-z-sync/{machine}/firmware":
+		schema = schemaRef("stockZSyncFirmwareView")
 	case "/stock-z-programs":
 		if e.method == "GET" {
 			schema = schemaObject(schemaMap{"machines": schemaArray(schemaRef("stockZProgramMachine"))}, "machines")
@@ -906,6 +972,9 @@ func successResponses(e endpoint) schemaMap {
 	case "/firmware/packages/{packageID}/download":
 		content = schemaMap{"application/zip": schemaMap{"schema": schemaMap{"type": "string", "format": "binary"}}}
 		description = "Complete validated package ZIP. Cached bytes are checked against the saved archive hash before being served."
+	case "/stock-z-firmware-images/{version}/download":
+		content = schemaMap{"application/octet-stream": schemaMap{"schema": schemaMap{"type": "string", "format": "binary"}}}
+		description = "Verified PicoBrew application binary with its original filename. Per-module settings, bootloader and partition table are outside this archive."
 	case "/recipes/{id}/export":
 		content = schemaMap{"application/json": schemaMap{"schema": schemaRef("Recipe")}, "application/xml": schemaMap{"schema": stringSchema()}}
 	case "/brews/{id}/export":
@@ -936,6 +1005,9 @@ func operationResponses(e endpoint, public, requiresJSON bool) schemaMap {
 		statuses[400] = "Malformed JSON, unknown fields or invalid values."
 		statuses[413] = "JSON body exceeds the 2 MiB request limit."
 		statuses[415] = "Use application/json."
+	}
+	if (e.method == "PUT" && e.path != "/stock-z-firmware-images/{version}") || e.method == "PATCH" || (e.path == "/devices" && e.method == "POST") {
+		statuses[409] = "Record revision or current state conflicts with this request."
 	}
 	if strings.Contains(e.path, "{id}") || e.path == "/shopping-list" || e.path == "/ai/assist" {
 		statuses[404] = "Requested record or machine does not exist."
@@ -978,6 +1050,32 @@ func operationResponses(e endpoint, public, requiresJSON bool) schemaMap {
 		statuses[404] = "Module unavailable or stock service disabled in demo mode."
 		statuses[409] = "Group, receipt or reviewed revision changed, or the offer expired."
 		statuses[422] = "The recipe cannot be compiled for stock Program Maker."
+	case "/stock-z-sync":
+		if e.method == "POST" {
+			statuses[409] = "A recent check-in from this module is required for enrollment."
+			statuses[422] = "Invalid module UID or name."
+		}
+	case "/stock-z-sync/{machine}", "/stock-z-sync/{machine}/recipes", "/stock-z-sync/{machine}/recipes/{recipe_id}":
+		statuses[400] = "Invalid module UID or request."
+		statuses[404] = "Unknown module or library recipe."
+		if e.method == "POST" {
+			statuses[409] = "The module, recipe revision or reviewed menu changed."
+			statuses[422] = "Recipe selection or resulting program cannot be published to this module."
+		}
+	case "/stock-z-sync/{machine}/firmware":
+		statuses[400] = "Invalid module UID or request."
+		statuses[404] = "Module is not enrolled."
+		if e.method == "PUT" {
+			statuses[409] = "The module is ineligible or its reported firmware changed."
+			statuses[422] = "Confirm the intended idle module and supported firmware versions."
+			statuses[502] = "The pinned OEM firmware image could not be verified."
+		}
+	case "/stock-z-firmware-images/{version}/download":
+		statuses[404] = "Unknown factory image or no saved copy."
+		statuses[409] = "The saved factory image failed verification."
+	case "/stock-z-firmware-images/{version}":
+		statuses[404] = "Unknown factory image version."
+		statuses[502] = "The pinned source image could not be acquired or verified."
 	case "/devices/{id}/brew-invite/{invite}/respond":
 		statuses[409] = "Invitation expired or changed, brewer unavailable, or stock Z staging could not be confirmed. Inspect the dial before another upload."
 		statuses[422] = "Confirm the replacement before accepting a stock Z invitation, and review a recipe compatible with the target."
@@ -987,9 +1085,6 @@ func operationResponses(e endpoint, public, requiresJSON bool) schemaMap {
 		statuses[403] = "Invalid request origin."
 		statuses[409] = "Owner already configured or action unavailable in demo mode."
 		statuses[429] = "Too many sign-in attempts; try again in a minute."
-	}
-	if e.method == "PUT" || e.method == "PATCH" || e.path == "/devices" && e.method == "POST" {
-		statuses[409] = "Record revision or current state conflicts with this request."
 	}
 	if e.path == "/recipes/{id}/adapt" {
 		statuses[422] = "Recipe, volume or configured capacity is invalid. Valid planning recipes with unsupported native conversion return 200 with deployment_blockers."

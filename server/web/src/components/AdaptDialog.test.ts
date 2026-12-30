@@ -145,7 +145,11 @@ beforeEach(() => {
   inventory = []
   onClose.mockReset()
   vi.stubGlobal('fetch', (path: RequestInfo | URL, options?: RequestInit) => {
-    if (['/api/v1/stock-picos', '/api/v1/stock-z-programs'].includes(String(path)))
+    if (
+      ['/api/v1/stock-picos', '/api/v1/stock-z-programs', '/api/v1/stock-z-sync'].includes(
+        String(path)
+      )
+    )
       return Promise.resolve(json({ machines: [] }))
     if (String(path).startsWith('/api/v1/devices/') && String(path).endsWith('/recipes'))
       return Promise.resolve(json({ recipes: inventory }))

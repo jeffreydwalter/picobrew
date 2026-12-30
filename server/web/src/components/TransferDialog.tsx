@@ -277,10 +277,10 @@ export function TransferDialog({
                 </>
               )}
               {stockMachines
-                .filter((m) => !requiresZ || m.model === 'z-series')
+                .filter((m) => !requiresZ || m.id.startsWith('stock-z:'))
                 .map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.name} · Original firmware
+                    {m.name} · {m.delivery}
                   </option>
                 ))}
               {hub.devices.filter(canReceive).map((device) => (
@@ -291,12 +291,14 @@ export function TransferDialog({
               ))}
             </select>
           </Field>
-          {requiresZ && !hub.devices.some(canReceive) && (
-            <p className="notice">
-              This program requires a Z that reports Z Program Maker support. For an original Z with
-              Program Maker, export the program JSON and import it on the brewer.
-            </p>
-          )}
+          {requiresZ &&
+            !hub.devices.some(canReceive) &&
+            !stockMachines.some((m) => m.id.startsWith('stock-z:')) && (
+              <p className="notice">
+                This program requires a Z that reports Z Program Maker support. For an original Z
+                with Program Maker, export the program JSON and import it on the brewer.
+              </p>
+            )}
           {target && !ready && (
             <p className="notice">
               {target.name} must be online and idle at its ready main menu before a transfer can be

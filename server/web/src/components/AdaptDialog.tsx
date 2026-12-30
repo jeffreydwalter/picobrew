@@ -278,11 +278,13 @@ export function AdaptDialog({
           </option>
           <option value={stockTarget}>Stock Zymatic · sync menu</option>
           <option value={offlineTarget}>Zymatic · offline program for USB setup</option>
-          {stockMachines.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.name} · Original firmware
-            </option>
-          ))}
+          {stockMachines
+            .filter((m) => !recipe.native_program?.z_program || m.id.startsWith('stock-z:'))
+            .map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name} · {m.delivery}
+              </option>
+            ))}
           {hub.devices.map((device) => (
             <option
               key={device.id}

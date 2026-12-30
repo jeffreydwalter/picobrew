@@ -367,6 +367,7 @@ describe('automatic physical-machine connections', () => {
         },
       ],
       zs: [{ name: 'North Z', id: 'north', base_url: 'http://192.168.1.20' }],
+      syncModules: [],
       error: '',
       loading: false,
     }
@@ -429,6 +430,7 @@ describe('automatic physical-machine connections', () => {
       const fleet = {
         picos: [],
         zs: [{ id: 'north', name: 'North Z', base_url: 'http://192.168.1.20' }],
+        syncModules: [],
         loading: false,
         error: '',
       }
@@ -494,14 +496,19 @@ describe('automatic physical-machine connections', () => {
     }
   })
 
-  it('can register stock Z Program Maker manually without attempting dial pairing', async () => {
+  it('defaults stock Z enrollment to direct Program Maker using only the local address', async () => {
     const user = userEvent.setup()
-    fetchMock.mockImplementation(async (_url, options) =>
-      options?.method === 'POST' ? json({}, 201) : json({ machines: [], recent_uids: [] })
+    fetchMock.mockImplementation(async (url, options) =>
+      String(url) === '/api/v1/stock-z-programs' && options?.method === 'POST'
+        ? json({}, 201)
+        : json({}, 503)
     )
     show()
     await user.click(screen.getByRole('button', { name: 'Add a stock brewer' }))
     await user.selectOptions(screen.getByLabelText('Model on the brewer'), 'z-series')
+    expect(screen.getByLabelText<HTMLSelectElement>('Connect this Z through').value).toBe(
+      'program-maker'
+    )
     await user.type(screen.getByLabelText('Machine name'), 'North module')
     await user.type(screen.getByLabelText('Program Maker address'), 'http://192.168.1.20')
     await user.click(screen.getByRole('button', { name: 'Add stock brewer' }))
@@ -512,6 +519,146 @@ describe('automatic physical-machine connections', () => {
       name: 'North module',
       base_url: 'http://192.168.1.20',
     })
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
+  it('enrolls a checked-in stock Z by the selected module ID', async () => {
+    const uid = '240ac41d9ae4'
+    const user = userEvent.setup()
+    let visiting = false
+    fetchMock.mockImplementation(async (_url, options) =>
+      options?.method === 'POST'
+        ? json({}, 201)
+        : json({
+            machines: [],
+            recent: visiting
+              ? [{ uid, firmware: '0.0.116', last_seen: '2026-12-25T12:00:00Z' }]
+              : [],
+          })
+    )
+    show()
+    await user.click(screen.getByRole('button', { name: 'Add a stock brewer' }))
+    await user.selectOptions(screen.getByLabelText('Model on the brewer'), 'z-series')
+    await user.selectOptions(screen.getByLabelText('Connect this Z through'), 'sync')
+    expect(await screen.findByText('Waiting for a Z module to check in.')).toBeTruthy()
+    await user.type(screen.getByLabelText('Machine name'), 'Garage Z1')
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'Add stock brewer' })
+    expect(submit.disabled).toBe(true)
+    visiting = true
+    await user.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(
+      await screen.findByRole('option', { name: /240ac41d9ae4 · Firmware 0.0.116/ })
+    ).toBeTruthy()
+    expect(submit.disabled).toBe(true)
+    await user.selectOptions(screen.getByLabelText('Z module'), uid)
+    await user.click(submit)
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    const posts = fetchMock.mock.calls.filter(([, o]) => o?.method === 'POST')
+    expect(posts).toHaveLength(1)
+    expect(String(posts[0][0])).toBe('/api/v1/stock-z-sync')
+    expect(JSON.parse(String(posts[0][1]?.body))).toEqual({ uid, name: 'Garage Z1' })
+  })
+
+  it('connects a previously synced module by a new owner-selected address even without a new firmware report', async () => {
+    const user = userEvent.setup()
+    const machine = {
+      uid: '240ac41d9ae4',
+      name: 'Garage Z1',
+      firmware: '0.0.116',
+      last_seen: '2026-12-25T12:00:00Z',
+      items: [],
+    }
+    const fleet = { picos: [], zs: [], syncModules: [machine], loading: false, error: '' }
+    fetchMock.mockImplementation(async (url, options) => {
+      if (String(url).endsWith('/stock-z-programs') && options?.method === 'POST')
+        return json({ name: machine.name }, 201)
+      return json({ error: { message: 'Factory status unavailable' } }, 503)
+    })
+    render(
+      createElement(
+        HubContext.Provider,
+        { value: hub() },
+        createElement(StockBrewerFleet, { fleet })
+      )
+    )
+    await user.click(screen.getByRole('button', { name: 'Firmware 0.0.116' }))
+    await screen.findByText('Factory status unavailable')
+    await user.click(screen.getByRole('button', { name: 'Connect via Program Maker' }))
+    await screen.findByRole('dialog', { name: 'Connect Garage Z1 directly' })
+    expect(screen.getByLabelText<HTMLInputElement>('Machine name').value).toBe(machine.name)
+    const address = screen.getByLabelText<HTMLInputElement>('Program Maker address')
+    expect(address.value).toBe('')
+    await user.type(address, 'http://192.168.1.22')
+    await user.click(screen.getByRole('button', { name: 'Connect directly' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    const writes = fetchMock.mock.calls.filter(([, o]) => o?.method && o.method !== 'GET')
+    expect(writes).toHaveLength(1)
+    expect(String(writes[0][0])).toBe('/api/v1/stock-z-programs')
+    expect(JSON.parse(String(writes[0][1]?.body))).toEqual({
+      name: machine.name,
+      base_url: 'http://192.168.1.22',
+    })
+  })
+
+  it('offers an OEM update only after confirmation and distinguishes an offer from a version report', async () => {
+    const user = userEvent.setup()
+    const uid = '240ac41d9ae4'
+    const module = {
+      uid,
+      name: 'Garage Z1',
+      firmware: '0.0.116',
+      last_seen: '2026-12-25T12:00:00Z',
+      items: [],
+    }
+    const fleet = { picos: [], zs: [], syncModules: [module], error: '', loading: false }
+    const path = '/api/v1/stock-z-sync/' + uid + '/firmware'
+    let state = 'available'
+    fetchMock.mockImplementation(async (url, options) => {
+      expect(String(url)).toBe(path)
+      if (options?.method === 'PUT') {
+        expect(JSON.parse(String(options.body))).toEqual({
+          uid,
+          from_version: '0.0.116',
+          to_version: '0.0.119',
+          confirm_idle: true,
+        })
+        state = 'offered'
+      }
+      if (options?.method === 'DELETE') state = 'withdrawn'
+      return json({
+        state,
+        current_version: state === 'confirmed' ? '0.0.119' : '0.0.116',
+        target_version: '0.0.119',
+        eligible: state !== 'confirmed',
+      })
+    })
+    render(
+      createElement(
+        HubContext.Provider,
+        { value: hub() },
+        createElement(StockBrewerFleet, { fleet })
+      )
+    )
+    await user.click(screen.getByRole('button', { name: 'Firmware 0.0.116' }))
+    const offer = await screen.findByRole<HTMLButtonElement>('button', {
+      name: 'Offer factory update',
+    })
+    expect(offer.disabled).toBe(true)
+    await user.click(screen.getByRole('checkbox', { name: /Garage Z1 is idle/ }))
+    await user.click(offer)
+    expect(await screen.findByText('Waiting for the brewer to request the update')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Withdraw offer' }))
+    expect(await screen.findByText('Update offer withdrawn')).toBeTruthy()
+    expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(false)
+    state = 'reported'
+    await user.click(screen.getByRole('button', { name: 'Refresh status' }))
+    expect(await screen.findByText(/The Hub offered the download at check-in/)).toBeTruthy()
+    expect(screen.queryByText('The brewer checked in with the new firmware.')).toBeNull()
+    state = 'confirmed'
+    await user.click(screen.getByRole('button', { name: 'Refresh status' }))
+    expect(await screen.findByText('The brewer checked in with the new firmware.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Offer factory update' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Withdraw offer' })).toBeNull()
   })
 
   it('routes a Zymatic sync sighting to recipes without trying to enroll it', async () => {

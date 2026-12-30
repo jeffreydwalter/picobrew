@@ -5,6 +5,7 @@ import type { MachineRecipe } from '../types'
 import { api, errorMessage } from '../lib/api'
 import { Button, ErrorBanner, Field, Loading, Modal } from './ui'
 import { usbLabel, usbModels, type USBAction } from './USBInstructions'
+import { StockZFactoryImages } from './StockZFactoryImages'
 
 interface Port {
   port: string
@@ -60,6 +61,7 @@ export function StockSetupGuide({
   const [display, setDisplay] = useState(initialDisplay || '')
   const [action, setAction] = useState<USBAction>(restoreModel ? 'restore' : 'install')
   const [job, setJob] = useState<Job>()
+  const [factoryFiles, setFactoryFiles] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const dismissed = useRef('')
@@ -184,6 +186,7 @@ export function StockSetupGuide({
   )
   const paired =
     !anotherDevice && job?.state === 'complete' && job.action === 'install' && job.pairing_ready
+  if (factoryFiles) return <StockZFactoryImages onClose={() => setFactoryFiles(false)} />
   return (
     <Modal
       title={restoreModel ? 'Restore original firmware' : 'USB setup and recovery'}
@@ -381,6 +384,11 @@ export function StockSetupGuide({
             {discovery.message || 'This Hub build does not include USB setup for this computer.'}
           </p>
         )
+      )}
+      {!job && (!selectedModel || selectedModel === 'z-series') && (
+        <Button variant="secondary" onClick={() => setFactoryFiles(true)}>
+          Z factory firmware files
+        </Button>
       )}
     </Modal>
   )

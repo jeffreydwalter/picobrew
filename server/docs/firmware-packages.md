@@ -99,6 +99,10 @@ The Hub asks you to acknowledge the loss of standalone controls and wireless upd
 
 After restart, check the brewer’s display. Choose **I see the original PicoBrew startup screen** to record your observation when prompted. If the final acknowledgement was interrupted, the receipt distinguishes what you saw from the last step the Hub verified. If power or Wi-Fi dropped during boot selection after both images were verified, the receipt records that you saw stock startup and that the Hub could not verify the boot selection. An acknowledged boot selection is recorded separately. The original application cannot confirm startup to the Hub. Returning to custom firmware requires USB. Other brewers can use the USB procedure below. The wireless path has been exercised against simulated storage, the original loader and compiled ARM code. Physical restore and power-interruption trials are still pending.
 
+A Z module still on factory 0.0.116 can check for an owner-approved OEM 0.0.119 image through its factory service connection. See [stock Z recipe sync and factory updates](stock-brewers.md#z-recipe-sync-and-factory-updates) for requirements and how to preserve the original 0.0.116 flash. A provisioned standalone Z uses its own recovery for subsequent updates.
+
+To keep a copy of the original Z application without connecting the brewer, choose **Add machine → USB setup and recovery → Z factory firmware files → Save on Hub**. Both 0.0.116 and 0.0.119 are available. Choose **Download copy** to save the verified file on the browser computer or a removable drive. For an exact restore of an individual ESP32, keep the separate USB backup described below.
+
 ### USB setup, backup and stock restoration
 
 Connect the idle machine or its USB service adapter to the computer running the Hub. Open **Add machine → USB setup and recovery**, select the detected port, physical model and operation, and follow the power or reset prompts. When restoring a paired machine, its **Firmware → Restore original firmware via USB** action also checks its registered identity before a write. The dialog reports the current stage and resumes after a browser reload.

@@ -4,10 +4,13 @@ Invoked by TestStockRecipesWithOEMFirmware. The transport only connects to the
 loopback Go test server. Each Pico image runs in its own hash-checking ARM harness.
 """
 import collections
+from http.client import HTTPConnection
 import json
+import math
 import os
 from pathlib import Path
 import socket
+import struct
 import sys
 import tempfile
 from urllib.parse import urlsplit
@@ -154,10 +157,74 @@ def check_z(programs):
     assert [3, 900 + (96 - 93) * 162] in local["buffer"]["code"]
 
 
+def check_z_cloud(fixture):
+    """Run the software reconstruction of the Z119 client against an enrolled .116 check-in."""
+    oem = ROOT / "firmware/z-series/reverse-engineered"
+    sys.path.insert(0, str(oem / "tools"))
+    import validate_backend_services as backend
+    import program_recipe_native as recipes
+
+    hub = urlsplit(fixture["url"])
+    assert hub.hostname == "127.0.0.1" and hub.port
+    path = "/Vendors/input.cshtml?token=" + fixture["uid"] + "&"
+
+    def fetch(method, query, payload=None):
+        data = json.dumps(payload).encode() if payload is not None else None
+        connection = HTTPConnection(hub.hostname, hub.port, timeout=5)
+        try:
+            connection.request(method, path + query, body=data, headers={"Content-Type": "application/json"})
+            response = connection.getresponse()
+            body = response.read(4097)
+            assert response.status == 200
+            assert response.headers["Content-Type"] == "application/json"
+            assert int(response.headers["Content-Length"]) == len(body) <= 4096
+        finally:
+            connection.close()
+        return body.decode()
+
+    def parse(state, body):
+        return backend.run(parser, [dict(id="sync", op="http_parse", state=state, json=body)])[0]
+
+    with tempfile.TemporaryDirectory() as work:
+        parser, _ = backend.build(work)
+        state = parse(2, fetch("PUT", "type=ZState", {"CurrentFirmware": "0.0.116", "BoilerType": 1}))
+        assert state["accepted"] and state["backend"]["registered"] and not state["backend"]["error"]
+        assert state["backend"]["alias"] == "Z & kettle" and state["backend"]["update"] == "-1"
+        page = parse(4, fetch("POST", "ctl=RecipeRefListController", {"Kind": 1, "Offset": 0, "MaxCount": 20}))
+        assert page["accepted"] and page["event"] == 8 and page["total"] == page["count"] == 1
+        entry, = page["recipes"]
+        assert entry["kind"] == 0 and entry["name"] == "Grain & hops" and not entry["truncated"]
+        item = fixture["review"]
+        assert entry["id"] == item["id"]
+        body = fetch("GET", "type=Recipe&id=" + str(entry["id"]))
+        detail = parse(6, body)
+        assert detail["accepted"] and detail["event"] == 7
+        # The factory decoder rejects active Unicode escapes, including JSON's
+        # optional HTML escaping. The real name above must survive a round trip.
+        assert not parse(6, body.replace("&", r"\u0026"))["accepted"]
+        compiler = recipes.build(work)
+        result, = recipes.run(compiler, [dict(action=2, capacity=4096, nesting=10, pressure=101325,
+                                               maximum=100, abv=-1, ibu=-1, resumed=0, session=6, json=body)])
+    assert not result["error_code"] and not result["assertion"]
+    program = result["buffer"]
+    assert program["name"] == entry["name"]
+    water_bits, unit = result["parameters"]["water"]
+    liters, = struct.unpack(">d", bytes.fromhex(water_bits))
+    assert unit == 0 and math.isclose(liters, item["start_water_ml"] / 1000)
+    # Check the actual valve, 1/256 °C target, hold seconds and drain seconds.
+    code = program["code"]
+    mash = code.index([1, program["strings"].index("Mash")])
+    assert code[mash + 1:mash + 5] == [[6, 2], [2, 65 * 256], [3, 3600], [5, 120]]
+    hops = code.index([1, program["strings"].index("Hop slot 1")])
+    assert code[hops + 1] == [6, 3] and code[hops + 3] == [3, 1800]
+
+
 if __name__ == "__main__":
     variant = sys.argv[1]
     fixture = json.load(sys.stdin)
     if variant == "z":
         check_z(fixture)
+    elif variant == "z-cloud":
+        check_z_cloud(fixture)
     else:
         check_pico(variant, fixture)

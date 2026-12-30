@@ -76,6 +76,8 @@ type Server struct {
 	stockMu                   sync.Mutex
 	stockPicoMu               sync.Mutex
 	stockZMu                  sync.Mutex
+	stockZSyncMu              sync.Mutex
+	stockZImageClient         *http.Client
 	stockZOpen                func(string) (stockZEndpoint, error)
 	recipeMu                  sync.Mutex
 	aiMu                      sync.Mutex
@@ -138,6 +140,7 @@ func New(cfg Config) (*Server, error) {
 	s.telemetryProbeKey = secretToken()
 	s.telemetryClient = newReceiverClient()
 	s.firmwareGitHub = firmware.NewGitHub()
+	s.stockZImageClient = newStockZImageClient()
 	if e = s.initAuth(); e != nil {
 		db.Close()
 		cancel()
@@ -257,6 +260,9 @@ func (s *Server) routes() http.Handler {
 	})
 	r.Get("/API/pico/*", s.stockPicoWire)
 	r.Get("/API/*", s.stockWire)
+	r.Get("/Vendors/input.cshtml", s.stockZSyncWire)
+	r.Post("/Vendors/input.cshtml", s.stockZSyncWire)
+	r.Put("/Vendors/input.cshtml", s.stockZSyncWire)
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/auth/session", s.authStatus)
 		r.Post("/auth/setup", s.login)
@@ -328,6 +334,17 @@ func (s *Server) routes() http.Handler {
 			r.Get("/stock-z-programs/{machine}/state", s.stockZProgramState)
 			r.Post("/stock-z-programs/{machine}/recipes", s.stockZProgramRecipe)
 			r.Post("/stock-z-programs/{machine}/group-offers", s.offerStockZRecipe)
+			r.Get("/stock-z-sync", s.stockZSyncMachines)
+			r.Post("/stock-z-sync", s.stockZSyncMachines)
+			r.Delete("/stock-z-sync/{machine}", s.stockZSyncMachines)
+			r.Post("/stock-z-sync/{machine}/recipes", s.stockZSyncRecipes)
+			r.Delete("/stock-z-sync/{machine}/recipes/{recipe_id}", s.stockZSyncRecipes)
+			r.Get("/stock-z-sync/{machine}/firmware", s.stockZSyncFirmware)
+			r.Put("/stock-z-sync/{machine}/firmware", s.stockZSyncFirmware)
+			r.Delete("/stock-z-sync/{machine}/firmware", s.stockZSyncFirmware)
+			r.Get("/stock-z-firmware-images", s.stockZFirmwareImageArchive)
+			r.Put("/stock-z-firmware-images/{version}", s.stockZFirmwareImageArchive)
+			r.Get("/stock-z-firmware-images/{version}/download", s.stockZFirmwareImageDownload)
 			r.Get("/stock-zymatics/{machine}/recipes", s.stockMenu)
 			r.Post("/stock-zymatics/{machine}/recipes", s.stockMenu)
 			r.Delete("/stock-zymatics/{machine}/recipes/{recipe_id}", s.stockMenu)

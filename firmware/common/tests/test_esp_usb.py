@@ -513,6 +513,46 @@ class USBTest(unittest.TestCase):
         self.assertEqual(usb.load_original(next(path.parent.glob("stock-*.zip")), chip.identity, "picoferm"), chip.contents)
         self.assertFalse(chip.writes)
 
+    def test_z_restore_returns_to_capture_taken_before_oem_update(self):
+        chip = device("z-series", "0_0_116")
+        # A synthetic layout with two usable OTA slots. Neither archived app
+        # describes the actual partition table installed on an owner's Z1.
+        second = 0x200000
+        rows = [(1, 2, 0x9000, 0x5000, b"nvs"), (1, 0, 0xe000, 0x2000, b"otadata"),
+                (0, 0x10, 0x10000, 0x1f0000, b"ota_0"),
+                (0, 0x11, second, 0x200000, b"ota_1")]
+        table = b"".join(struct.pack("<HBBII16sI", 0x50aa, *row, 0) for row in rows)
+        chip.contents[0x8000:0x9000] = table.ljust(usb.SECTOR, b"\xff")
+        oem = usb.ROOT / "firmware/z-series/oem/upstream"
+        older = (oem / "zseries_0_0_116.bin").read_bytes()
+        chip.contents[second:second+len(older)] = older
+        before = bytes(chip.contents)
+        self.run_action("backup", "z-series", chip)
+        self.assertEqual(chip.writes, [])
+
+        # Model the completed factory update's two observable changes: a new
+        # image in the other bank, followed by selection of that bank.
+        newer = (oem / "zseries_0_0_119.bin").read_bytes()
+        chip.contents[second:second+len(newer)] = newer
+        seq = struct.pack("<I", 2)
+        crc = struct.pack("<I", zlib.crc32(seq, 0xffffffff))
+        chip.contents[0xf000:0xf020] = seq + b"\xff" * 24 + crc
+        after_update = bytes(chip.contents)
+        self.assertEqual(usb.stock_version(before, "z-series"), "0.0.116")
+        self.assertEqual(usb.stock_version(after_update, "z-series"), "0.0.119")
+
+        key = hashlib.sha256(b"Z setup pairing fixture").hexdigest()
+        usb.operation("install", "z-series", chip, self.data,
+                      ask=lambda _: chip.identity.mac, api_key=key)
+        usb.operation("install", "z-series", chip, self.data,
+                      ask=lambda _: self.fail("completed installation asked to write again"), api_key=key)
+        original_path = usb.backup_path(self.data, chip.identity)
+        later_path = original_path.with_name("stock-" + usb.sha(after_update) + ".zip")
+        self.assertEqual(usb.load_original(original_path, chip.identity, "z-series"), before)
+        self.assertEqual(usb.load_original(later_path, chip.identity, "z-series"), after_update)
+        self.run_action("restore", "z-series", chip, ["RESTORE", chip.identity.mac])
+        self.assertEqual(bytes(chip.contents), before)
+
 
 if __name__ == "__main__":
     unittest.main()

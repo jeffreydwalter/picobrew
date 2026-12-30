@@ -113,6 +113,11 @@ func TestOpenAPIResponseStatusesAndQueries(t *testing.T) {
 		{"post", "/auth/logout", []string{"204"}},
 		{"delete", "/recipes/{id}", []string{"204"}},
 		{"delete", "/devices/{id}/recipes/{recipe_id}", []string{"204"}},
+		{"put", "/stock-z-sync/{machine}/firmware", []string{"200", "400", "401", "403", "404", "409", "422", "502"}},
+		{"delete", "/stock-z-sync/{machine}/firmware", []string{"200", "401", "403", "404"}},
+		{"get", "/stock-z-firmware-images", []string{"200", "401"}},
+		{"put", "/stock-z-firmware-images/{version}", []string{"200", "401", "403", "404", "502"}},
+		{"get", "/stock-z-firmware-images/{version}/download", []string{"200", "401", "404", "409"}},
 		{"put", "/profiles/{id}", []string{"200", "422"}},
 		{"post", "/ai/assist", []string{"409", "429", "502"}},
 		{"get", "/ai/models", []string{"200", "400", "401", "403", "409", "502"}},
@@ -322,6 +327,8 @@ func TestOpenAPIStockBrewerReviewAndReceipts(t *testing.T) {
 	}{
 		{"/stock-picos", "StockPicoInput", []string{"201", "400", "409", "422"}},
 		{"/stock-picos/{machine}/recipes", "StockPicoMenuInput", []string{"200", "404", "409", "422"}},
+		{"/stock-z-sync", "StockZSyncInput", []string{"200", "201", "400", "409", "422"}},
+		{"/stock-z-sync/{machine}/recipes", "StockZSyncMenuInput", []string{"200", "404", "409", "422"}},
 		{"/stock-z-programs", "StockZRegistrationInput", []string{"200", "201", "409", "422", "502"}},
 		{"/stock-z-programs/{machine}/recipes", "StockZRecipeInput", []string{"200", "409", "422", "502"}},
 		{"/stock-z-programs/{machine}/group-offers", "StockZOfferInput", []string{"200", "404", "409", "422"}},
@@ -343,6 +350,7 @@ func TestOpenAPIStockBrewerReviewAndReceipts(t *testing.T) {
 		required []string
 	}{
 		{"StockPicoMenuInput", []string{"recipes", "publish", "review_hash"}},
+		{"StockZSyncMenuInput", []string{"recipes", "publish", "review_hash"}},
 		{"StockZRecipeInput", []string{"recipe_id", "revision", "confirm_replace", "program_hash", "review_hash"}},
 		{"StockZRecipeResult", []string{"status", "program_name", "step_count", "program_hash", "review_hash", "transfer_id"}},
 	} {
@@ -354,6 +362,27 @@ func TestOpenAPIStockBrewerReviewAndReceipts(t *testing.T) {
 	offer := schemas["StockZOfferInput"].(schemaMap)
 	if !reflect.DeepEqual(offer["required"], []string{"transfer_id", "group_id", "group_revision"}) || offer["properties"].(schemaMap)["recipe_id"] != nil {
 		t.Fatal("group offers must use the transfer receipt and current group revision", offer)
+	}
+	synced := schemas["stockZSyncSummary"].(schemaMap)["properties"].(schemaMap)
+	for _, name := range []string{"uid", "last_seen", "firmware", "boiler_type", "name", "items"} {
+		if synced[name] == nil {
+			t.Errorf("stock Z sync summary omits %s", name)
+		}
+	}
+	update := paths["/stock-z-sync/{machine}/firmware"].(schemaMap)["put"].(schemaMap)
+	updateRequest := update["requestBody"].(schemaMap)["content"].(schemaMap)["application/json"].(schemaMap)["schema"].(schemaMap)
+	if updateRequest["$ref"] != schemaRef("StockZSyncFirmwareInput")["$ref"] ||
+		!reflect.DeepEqual(schemas["StockZSyncFirmwareInput"].(schemaMap)["required"], []string{"uid", "from_version", "to_version", "confirm_idle"}) {
+		t.Fatal("stock Z firmware update must name the versions and confirm the intended idle module")
+	}
+	archive := paths["/stock-z-firmware-images/{version}"].(schemaMap)["put"].(schemaMap)
+	if archive["requestBody"] != nil {
+		t.Fatal("archiving a known OEM application must not take a URL, file or device identifier")
+	}
+	download := paths["/stock-z-firmware-images/{version}/download"].(schemaMap)["get"].(schemaMap)
+	content := download["responses"].(schemaMap)["200"].(schemaMap)["content"].(schemaMap)
+	if len(content) != 1 || content["application/octet-stream"].(schemaMap)["schema"].(schemaMap)["format"] != "binary" {
+		t.Fatal("factory Z application download is a binary image")
 	}
 	respond := paths["/devices/{id}/brew-invite/{invite}/respond"].(schemaMap)["post"].(schemaMap)
 	reply := respond["requestBody"].(schemaMap)["content"].(schemaMap)["application/json"].(schemaMap)["schema"].(schemaMap)
