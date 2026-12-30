@@ -176,6 +176,30 @@ afterEach(() => {
 })
 
 describe('recipe adaptation planning and deployment review', () => {
+  it('previews the selected standalone Z and invalidates the plan if its label capability changes', async () => {
+    const target = {
+      ...devices[0],
+      id: 'module-one',
+      adapter: 'pico-standalone',
+      model: 'z-series',
+      capabilities: { model: 'z-series', z_program_maker: true, z_program_label_bytes: 31 },
+    } as Device
+    const hub = state({ devices: [target] })
+    fetchMock.mockResolvedValue(json(plan(9.46, true, z)))
+    const user = userEvent.setup()
+    const view = render(element(hub))
+    await user.click(screen.getByRole('button', { name: 'Preview recipe' }))
+    await screen.findByText('Machine recipe ready')
+    expect(JSON.parse(String(requests('/adapt')[0][1]?.body))).toEqual({
+      profile_id: 'z',
+      batch_liters: 0,
+      device_id: 'module-one',
+    })
+    view.rerender(element({ ...hub, devices: [{ ...target, capabilities: null }] }))
+    await screen.findByRole('button', { name: 'Preview recipe' })
+    expect(screen.queryByRole('button', { name: 'Send to machine' })).toBeNull()
+  })
+
   it('does not assume a Pro profile belongs to an unidentified physical machine', () => {
     const unknown = { ...devices[0], id: 'unidentified', model: '', name: 'New machine' }
     render(element(state({ devices: [unknown] })))

@@ -69,24 +69,32 @@ func (s espSession) valid(protocol string) bool {
 	return err == nil && id != 0
 }
 
-func (p *pico) inspectESP(ctx context.Context, uid string, pkg firmware.UpdatePayload) (espBootInfo, error) {
+func (p *pico) readESPInfo(ctx context.Context, uid, model, protocol string) (espBootInfo, error) {
 	var info espBootInfo
 	if err := p.request(ctx, "GET", espUpdater, nil, &info, 200); err != nil {
 		return info, err
 	}
-	if info.UID != uid || info.Model != pkg.Model || info.Protocol != pkg.OTAProtocol || (info.Mode != "application" && info.Mode != "recovery") {
+	if info.UID != uid || info.Model != model || info.Protocol != protocol || (info.Mode != "application" && info.Mode != "recovery") {
 		return info, otaFailure("The device did not confirm its identity and update protocol")
 	}
-	if pkg.PicoFerm != nil {
-		if info.Capacity != firmware.FermBankLimit || info.BootstrapSHA != pkg.PicoFerm.BootstrapSHA256 ||
+	if protocol == firmware.FermABProtocol {
+		if info.Capacity != firmware.FermBankLimit ||
 			!firmware.ValidID(info.BootstrapSHA) || info.RunningBank == nil || info.TargetBank == nil || info.Trial == nil ||
 			*info.RunningBank < 0 || *info.RunningBank > 1 || *info.TargetBank != 1-*info.RunningBank {
 			return info, otaFailure("PicoFerm did not confirm the expected bootloader and application banks")
 		}
-	} else if info.Capacity != firmware.FactoryApplicationLimit(pkg.Model) {
+	} else if info.Capacity != firmware.FactoryApplicationLimit(model) {
 		return info, otaFailure("Recovery did not confirm the expected application partition size")
 	}
 	return info, nil
+}
+
+func (p *pico) inspectESP(ctx context.Context, uid string, pkg firmware.UpdatePayload) (espBootInfo, error) {
+	info, err := p.readESPInfo(ctx, uid, pkg.Model, pkg.OTAProtocol)
+	if err == nil && pkg.PicoFerm != nil && info.BootstrapSHA != pkg.PicoFerm.BootstrapSHA256 {
+		err = otaFailure("PicoFerm did not confirm the expected bootloader")
+	}
+	return info, err
 }
 
 type espAppImage struct {
@@ -134,6 +142,15 @@ func (p *pico) installESP(ctx context.Context, uid string, pkg firmware.UpdatePa
 	if info.Mode == "application" {
 		if info.Trial != nil && *info.Trial {
 			return otaFailure("Resolve the current trial boot before installing another package")
+		}
+		if saved := pkg.BackupImage; saved != nil {
+			current, err := info.backupImage(saved.DisplayVariant)
+			if err != nil {
+				return err
+			}
+			if err := checkBackedUpImage(current, *saved); err != nil {
+				return err
+			}
 		}
 		if err := checkpoint("entering"); err != nil {
 			return err

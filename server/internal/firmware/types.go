@@ -112,6 +112,7 @@ type Provenance struct {
 
 type Package struct {
 	Candidate
+	BackedUp     bool       `json:"backed_up,omitempty"`
 	ID           string     `json:"id"`
 	PackageBytes int        `json:"package_bytes"`
 	CreatedAt    time.Time  `json:"created_at"`
@@ -119,7 +120,29 @@ type Package struct {
 	Provenance   Provenance `json:"provenance"`
 }
 
+// RunningImage is measured on the authenticated application before a backup.
+// PicoFerm has bank-specific images. CC3200 has five independent web files.
+type RunningImage struct {
+	UID             string    `json:"device_uid"`
+	Model           string    `json:"model"`
+	DisplayVariant  string    `json:"display_variant,omitempty"`
+	Version         string    `json:"version"`
+	Protocol        string    `json:"ota_protocol,omitempty"`
+	SHA256          string    `json:"binary_sha256"`
+	Size            int       `json:"binary_bytes"`
+	Bank            *int      `json:"running_bank,omitempty"`
+	BootstrapSHA256 string    `json:"bootstrap_sha256,omitempty"`
+	WebSHA256       [5]string `json:"web_sha256,omitzero"`
+}
+
+type BackupReceipt struct {
+	RunningImage
+	PackageID string    `json:"package_id"`
+	SavedAt   time.Time `json:"saved_at"`
+}
+
 type InstallReceipt struct {
+	Backup *BackupReceipt `json:"backup,omitempty"`
 	// Only older Hub receipts contain this field. Their same-version attempts
 	// could enter recovery only after recording an explicit entering checkpoint.
 	ReplacesPackageID string    `json:"replaces_package_id,omitempty"`
@@ -141,19 +164,21 @@ type USBRestoreTarget struct {
 }
 
 type StockReceipt struct {
-	UID     string    `json:"device_uid"`
-	Model   string    `json:"model"`
-	Started time.Time `json:"started"`
-	Stage   string    `json:"stage"`
-	State   string    `json:"state"`
-	Message string    `json:"message"`
+	Backup  *BackupReceipt `json:"backup,omitempty"`
+	UID     string         `json:"device_uid"`
+	Model   string         `json:"model"`
+	Started time.Time      `json:"started"`
+	Stage   string         `json:"stage"`
+	State   string         `json:"state"`
+	Message string         `json:"message"`
 }
 
 type MachineFirmware struct {
-	CanConfirmStockStartup bool          `json:"can_confirm_stock_startup,omitempty"`
-	StockRestoreWireless   bool          `json:"stock_restore_wireless,omitempty"`
-	StockRestoreUpgrade    bool          `json:"stock_restore_upgrade,omitempty"`
-	LastStockRestore       *StockReceipt `json:"last_stock_restore,omitempty"`
+	LastBackup             *BackupReceipt `json:"last_backup,omitempty"`
+	CanConfirmStockStartup bool           `json:"can_confirm_stock_startup,omitempty"`
+	StockRestoreWireless   bool           `json:"stock_restore_wireless,omitempty"`
+	StockRestoreUpgrade    bool           `json:"stock_restore_upgrade,omitempty"`
+	LastStockRestore       *StockReceipt  `json:"last_stock_restore,omitempty"`
 
 	StockRestoreGuide            bool              `json:"stock_restore_guide,omitempty"`
 	USBRestoreTarget             *USBRestoreTarget `json:"usb_restore_target,omitempty"`

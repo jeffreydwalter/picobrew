@@ -8,6 +8,7 @@ import { TransferLoadingSheet } from './RecipeLoadingSheet'
 import { useRecipeQuantity } from './RecipeMeasures'
 import { ProgramTable } from './Program'
 import { StockZTemperatureLimits, type StockZTemperatureLimit } from './StockZTemperatureLimits'
+import { StockZDialLabels, type StockZLabelChange } from './StockZDialLabels'
 
 export type StockTarget = { id: string; name: string; model: string; base_url?: string }
 type PicoMachine = { uid: string; name: string; model: string }
@@ -49,6 +50,7 @@ type Item = {
   name?: string
   start_water_ml?: number
   step_count?: number
+  label_changes?: StockZLabelChange[]
   temperature_limits?: StockZTemperatureLimit[]
   batch_liters?: number
   hop_slots_by_minute?: Adapted['hop_slots_by_minute']
@@ -298,6 +300,7 @@ export function StockRecipeTransfer({
               {item.start_water_ml != null && item.start_water_ml > 0 && (
                 <p>Starting water: {quantity(item.start_water_ml / 1000, 'L')}</p>
               )}
+              <StockZDialLabels changes={item.label_changes} />
               <StockZTemperatureLimits limits={item.temperature_limits} />
               <TransferLoadingSheet
                 source={recipes.find((r) => r.id === item.recipe_id)}

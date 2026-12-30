@@ -8,7 +8,7 @@ Zymatic **1.0.0** serves its local website and authenticated API over Ethernet, 
 2. Open **Brewery → Add machine → USB setup and recovery**. Choose the Zymatic connection and **Install standalone firmware**. The Hub compares two flash reads, saves the verified backup and shows the firmware it can install. Follow the prompts and keep power and USB connected through readback.
 3. After installation, check **About Zymatic** for **1.0.0**. Connect to Ethernet or leave the Wi-Fi-connected brewer on its Home menu. Choose **Add machine** in the completed USB job and enter the brewer's network address. The Hub uses the device key it saved during installation. Keep a private backup of the Hub data directory.
 
-First conversion from stock **1.1.14** installs the compact build. The extended build adds remote dial controls and retained history on a unit with independently verified boot space. Both builds use USB for firmware updates. In the same USB dialog, choose **Back up original firmware** for a backup or **Restore original firmware** to return to stock. [USB setup and restoration](../../../server/docs/firmware-packages.md#usb-setup-backup-and-stock-restoration)
+First conversion from stock **1.1.14** installs the compact build. The extended build adds remote dial controls and retained history on a unit with independently verified boot space. Both builds use USB for firmware updates. In the same USB dialog, choose **Back up firmware** for a backup or **Restore original firmware** to return to stock. [USB setup and restoration](../../../server/docs/firmware-packages.md#usb-setup-backup-and-stock-restoration)
 
 ## Back up or restore from a source checkout
 

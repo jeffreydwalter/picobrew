@@ -151,6 +151,35 @@ func (s *Server) restoreStock(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, 409, "stock_restore_unavailable", "This brewer has no wireless stock restoration profile")
 		return
 	}
+	needsBackup := !resume
+	if resume && receipt.Stage == "preparing" && receipt.Backup == nil {
+		// An older Hub could have stopped before asking the running app to
+		// enter recovery. In that case its outgoing firmware is still readable.
+		status, probeErr := d.adapter.Status(r.Context())
+		needsBackup = probeErr == nil && status.DeviceUID == in.UID
+	}
+	if needsBackup {
+		backup, err := s.backupDeviceFirmware(r.Context(), d, in.UID, receipt.Model, "")
+		if err != nil {
+			s.firmwareBackupError(w, err)
+			return
+		}
+		receipt.Backup = &backup
+	} else if resume && receipt.Stage == "preparing" && receipt.Backup != nil {
+		backup := receipt.Backup
+		if backup.UID != in.UID || backup.Model != receipt.Model {
+			s.fail(w, 409, "backup_mismatch", "The saved firmware backup belongs to a different machine.")
+			return
+		}
+		if _, err := s.readFirmwareBackup(backup.PackageID); err != nil {
+			verified, err := s.backupRunningImage(r.Context(), view.ID, backup.RunningImage)
+			if err != nil {
+				s.firmwareBackupError(w, err)
+				return
+			}
+			receipt.Backup = &verified
+		}
+	}
 	receipt.State = "running"
 	receipt.Message = "Checking the original firmware in Hub storage and the verified GitHub fallback."
 	version, err = s.db.Put("firmware-stock-restore", view.ID, *receipt, version)
@@ -184,7 +213,7 @@ func (s *Server) restoreStock(w http.ResponseWriter, r *http.Request) {
 		if e != nil {
 			result.State = "interrupted"
 			result.Message = stockIssue(result.Stage, "The Hub could not obtain verified original firmware. Check the saved backup or GitHub connection and retry.")
-		} else if e = updater.RestoreStock(ctx, in.UID, result.Model, images, stage, checkpoint); e != nil {
+		} else if e = updater.RestoreStock(ctx, in.UID, result.Model, images, stage, result.Backup, checkpoint); e != nil {
 			result.State = "interrupted"
 			result.Message = stockIssue(result.Stage, safeMessage(e.Error()))
 		} else {

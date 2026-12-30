@@ -37,19 +37,25 @@ func ExportZProgram(r domain.Recipe, profile domain.Profile) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return EncodeStockZPlan(plan)
+	wire, _, err := EncodeStockZPlan(plan)
+	return wire, err
 }
 
 // EncodeStockZPlan writes the OEM program from the same translated plan the
 // brewer will use to measure the ingredients and load the hop compartments.
-func EncodeStockZPlan(plan domain.Adapted) ([]byte, error) {
+func EncodeStockZPlan(plan domain.Adapted) ([]byte, []StockZLabelChange, error) {
 	if plan.Profile.ID != "z" {
-		return nil, errors.New("select the Z brewer profile")
+		return nil, nil, errors.New("select the Z brewer profile")
 	}
 	if plan.MachineRecipe == nil {
-		return nil, fmt.Errorf("cannot compile this Z program: %v", plan.DeploymentBlockers)
+		return nil, nil, fmt.Errorf("cannot compile this Z program: %v", plan.DeploymentBlockers)
 	}
-	native := plan.MachineRecipe
+	native, changes := stockZDialProgram(plan, 20)
+	wire, err := encodeStockZProgram(native)
+	return wire, changes, err
+}
+
+func encodeStockZProgram(native domain.MachineRecipe) ([]byte, error) {
 	if native.ZPak != nil {
 		return nil, errors.New("the physical PicoPak setup, water and timing controls require standalone Z firmware")
 	}
@@ -58,7 +64,7 @@ func EncodeStockZPlan(plan domain.Adapted) ([]byte, error) {
 	}
 	p := native.ZProgram
 	if p == nil {
-		p = &domain.ZProgram{Name: plan.Recipe.Name, IsBeer: true}
+		p = &domain.ZProgram{Name: native.Name, IsBeer: true}
 		for _, s := range native.Steps {
 			hold, drain, location := s.Minutes*60, s.DrainMinutes*60, s.Location
 			temp := json.RawMessage("null")

@@ -13,6 +13,18 @@ import (
 // directories are private. Normal OS aliases such as macOS /var remain usable.
 func EnsureDir(path string) error { return os.MkdirAll(path, 0700) }
 
+// CheckDir verifies an existing private directory without creating it.
+func CheckDir(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return fmt.Errorf("expected a private directory at %s", path)
+	}
+	return nil
+}
+
 // OpenFile rejects a final symlink or nonregular file. Nonblocking open avoids
 // waiting forever on a FIFO supplied in place of a key/database.
 func OpenFile(path string, flags int) (*os.File, error) {

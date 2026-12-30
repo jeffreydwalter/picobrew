@@ -11,15 +11,17 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/jeffreydwalter/picobrew-pico-pro-firmware/server/internal/stockfirmware"
 )
 
-func stockZTestApplication(t *testing.T) []byte {
+func stockZTestApplication(t *testing.T, fileName string) []byte {
 	t.Helper()
 	root := os.Getenv("PICO_FIRMWARE_LIBRARY")
 	if root == "" {
 		root = "../../../firmware"
 	}
-	bin, err := os.ReadFile(filepath.Join(root, "z-series", "oem", "upstream", "zseries_0_0_119.bin"))
+	bin, err := os.ReadFile(filepath.Join(root, "z-series", "oem", "upstream", fileName))
 	if errors.Is(err, os.ErrNotExist) && os.Getenv("PICO_FIRMWARE_LIBRARY") == "" {
 		t.Skip("archived OEM application is outside the standalone Hub")
 	}
@@ -76,7 +78,9 @@ func TestStockZUpdateSourceRejectsIncompatibleTransfers(t *testing.T) {
 }
 
 func TestStockZFactoryUpdateApprovalAndReconciliation(t *testing.T) {
-	bin := stockZTestApplication(t)
+	bin := stockZTestApplication(t, "zseries_0_0_119.bin")
+	original := stockfirmware.Z116Application()
+	outgoing := stockZTestApplication(t, original.FileName())
 	s, h, client := newTestServer(t)
 	csrf := signIn(t, client, h.URL)
 	const uid = "240ac4101160"
@@ -126,22 +130,60 @@ func TestStockZFactoryUpdateApprovalAndReconciliation(t *testing.T) {
 	bad = approval
 	bad.UID = other
 	view("PUT", bad, 422, "")
-	returnSource := func(image []byte) {
+	returnSource := func(target, previous []byte) {
 		s.stockZImageClient.Transport = firmwareTransport(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Host == "api.github.com" && r.Method == "GET" {
+				return stockZTestSource(previous), nil
+			}
 			if r.URL.String() != stockZUpdateAddress || r.Method != "GET" || r.Header.Get("Accept-Encoding") != "identity" {
 				t.Errorf("unexpected source request: %v", r)
 			}
-			return stockZTestSource(image), nil
+			return stockZTestSource(target), nil
 		})
 	}
-	returnSource(nil)
+	returnSource(nil, nil)
 	view("PUT", approval, 502, "")
 	checkIn(uid, stockZUpdateFrom, 0, "-1")
-	returnSource(bin)
+	if _, err := os.Stat(filepath.Join(s.cfg.DataDir, "stock-firmware")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("update checks wrote to the archive: %v", err)
+	}
+	returnSource(bin, nil)
+	view("PUT", approval, 502, "")
+	checkIn(uid, stockZUpdateFrom, 0, "-1")
+	returnSource(bin, outgoing)
 	offered := view("PUT", approval, 200, "offered")
+	saved, err := original.Read(s.cfg.DataDir)
+	if err != nil || !bytes.Equal(saved, outgoing) {
+		t.Fatalf("outgoing OEM application unavailable after approval: %v", err)
+	}
+	catalog := stockZArchiveList(t, client, h.URL)
+	if !catalog[stockZUpdateFrom].Saved || catalog[stockZUpdateTo].Saved {
+		t.Fatalf("upgrade backed up the wrong factory version: %+v", catalog)
+	}
 	retry := view("PUT", approval, 200, "offered")
 	if offered.ExpiresAt == nil || retry.ExpiresAt == nil || !retry.ExpiresAt.Equal(*offered.ExpiresAt) {
 		t.Fatal("retry extended offer")
+	}
+	// Between approval and delivery an operator may detach the backing disk
+	// or restore a damaged file. Firmware check-ins must never refetch or
+	// offer the target until the owner explicitly retries the upgrade.
+	archivePath := filepath.Join(s.cfg.DataDir, "stock-firmware", "z-series-applications", original.FileName())
+	if err := os.WriteFile(archivePath, []byte("damaged archive"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.stockZImageClient.Transport = firmwareTransport(func(*http.Request) (*http.Response, error) {
+		t.Error("a check-in or status read attempted an automatic firmware download")
+		return nil, errors.New("offline")
+	})
+	checkIn(uid, stockZUpdateFrom, 0, "-1")
+	view("GET", nil, 200, "withdrawn")
+	if _, err := original.Read(s.cfg.DataDir); !errors.Is(err, stockfirmware.ErrIntegrity) {
+		t.Fatalf("damaged archive changed without an owner request: %v", err)
+	}
+	returnSource(bin, outgoing)
+	view("PUT", approval, 200, "offered")
+	if saved, err := original.Read(s.cfg.DataDir); err != nil || !bytes.Equal(saved, outgoing) {
+		t.Fatalf("reapproval did not recover the outgoing image: %v", err)
 	}
 	checkIn(other, stockZUpdateFrom, 0, "-1")
 	machine, err := s.stockZSyncForWire(uid)
@@ -208,7 +250,16 @@ func TestStockZFactoryOfferIdentityExpiryAndRevocation(t *testing.T) {
 	expect(m.Firmware, 0, "")
 	record.BoilerType = 0
 	save(stockZUpdateKind, record)
-	expect(m.Firmware, 0, stockZUpdateAddress)
+	// An approval persisted by a previous Hub cannot authorize delivery unless
+	// its outgoing application is recoverable. Check-in must not create it.
+	expect(m.Firmware, 0, "")
+	var withdrawn stockZUpdateRecord
+	if _, err := s.db.Get(stockZUpdateKind, m.UID, &withdrawn); err != nil || withdrawn.State != "withdrawn" {
+		t.Fatalf("missing archive did not withdraw a pending offer: %+v, %v", withdrawn, err)
+	}
+	if _, err := os.Stat(filepath.Join(s.cfg.DataDir, "stock-firmware")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("check-in created a missing archive: %v", err)
+	}
 	m.LastSeen = now.Add(-time.Hour)
 	if stockZUpdateView(m, stockZUpdateRecord{}, now, false).Eligible {
 		t.Fatal("stale module eligible")
@@ -221,7 +272,8 @@ func TestStockZFactoryOfferIdentityExpiryAndRevocation(t *testing.T) {
 }
 
 func TestStockZWithdrawDuringSourceCheck(t *testing.T) {
-	bin := stockZTestApplication(t)
+	bin := stockZTestApplication(t, "zseries_0_0_119.bin")
+	outgoing := stockZTestApplication(t, stockfirmware.Z116Application().FileName())
 	s, h, client := newTestServer(t)
 	csrf := signIn(t, client, h.URL)
 	m := stockZSyncMachine{stockZSyncSighting: stockZSyncSighting{UID: "240ac4101161", Firmware: stockZUpdateFrom, BoilerType: 1, LastSeen: time.Now().UTC()}, EnrollmentID: "original"}
@@ -229,7 +281,10 @@ func TestStockZWithdrawDuringSourceCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	entered, release := make(chan struct{}), make(chan struct{})
-	s.stockZImageClient.Transport = firmwareTransport(func(*http.Request) (*http.Response, error) {
+	s.stockZImageClient.Transport = firmwareTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "api.github.com" {
+			return stockZTestSource(outgoing), nil
+		}
 		close(entered)
 		<-release
 		return stockZTestSource(bin), nil

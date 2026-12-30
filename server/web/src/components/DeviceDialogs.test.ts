@@ -613,7 +613,12 @@ describe('automatic physical-machine connections', () => {
     const fleet = { picos: [], zs: [], syncModules: [module], error: '', loading: false }
     const path = '/api/v1/stock-z-sync/' + uid + '/firmware'
     let state = 'available'
+    let backups = 0
     fetchMock.mockImplementation(async (url, options) => {
+      if (String(url) === '/api/v1/stock-z-firmware-images/0.0.116' && options?.method === 'PUT') {
+        backups++
+        return json({ version: '0.0.116', saved: true })
+      }
       expect(String(url)).toBe(path)
       if (options?.method === 'PUT') {
         expect(JSON.parse(String(options.body))).toEqual({
@@ -644,9 +649,17 @@ describe('automatic physical-machine connections', () => {
       name: 'Offer factory update',
     })
     expect(offer.disabled).toBe(true)
+    expect(backups).toBe(0)
+    await user.click(screen.getByRole('button', { name: 'Back up firmware' }))
+    expect(
+      (await screen.findByRole('link', { name: 'Download backup' })).getAttribute('href')
+    ).toBe('/api/v1/stock-z-firmware-images/0.0.116/download')
+    expect(backups).toBe(1)
+    expect(state).toBe('available')
     await user.click(screen.getByRole('checkbox', { name: /Garage Z1 is idle/ }))
     await user.click(offer)
     expect(await screen.findByText('Waiting for the brewer to request the update')).toBeTruthy()
+    expect(backups).toBe(1)
     await user.click(screen.getByRole('button', { name: 'Withdraw offer' }))
     expect(await screen.findByText('Update offer withdrawn')).toBeTruthy()
     expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(false)

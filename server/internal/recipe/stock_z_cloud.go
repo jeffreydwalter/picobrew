@@ -23,6 +23,7 @@ type StockZCloudReview struct {
 	HopSlotsByMinute  map[int]int                   `json:"hop_slots_by_minute,omitempty"`
 	Steps             []domain.MachineStep          `json:"steps"`
 	TemperatureLimits []StockZCloudTemperatureLimit `json:"temperature_limits,omitempty"`
+	LabelChanges      []StockZLabelChange           `json:"label_changes,omitempty"`
 	Program           json.RawMessage               `json:"-"`
 }
 
@@ -63,7 +64,8 @@ func CompileStockZCloud(saved domain.Recipe, profile domain.Profile, id int32) (
 	if !plan.CanDeploy || plan.MachineRecipe == nil {
 		return review, fmt.Errorf("cannot publish this Z recipe: %s", strings.Join(plan.DeploymentBlockers, " "))
 	}
-	program := *plan.MachineRecipe
+	program, changes := stockZDialProgram(plan, 31)
+	review.LabelChanges = changes
 	if program.ZCloud == nil {
 		// Use the same scaled ingredient bill that supplies the loading sheet.
 		// Batch yield, pre-boil volume and the OEM parser default are different
@@ -79,7 +81,6 @@ func CompileStockZCloud(saved domain.Recipe, profile domain.Profile, id int32) (
 		// The stock keg fill ceiling falls between two whole milliliters.
 		ml := min(int(math.Round(water*1000)), int(math.Floor(stockKegFillLimit("z")*1000)))
 		program.ZCloud = &domain.ZCloudProgram{IsBeer: true, StartWaterML: ml}
-		program.Steps = slices.Clone(program.Steps)
 		heated := false
 		for i, step := range program.Steps {
 			// Canonical targets use 0 for unheated; stock Z retains an active

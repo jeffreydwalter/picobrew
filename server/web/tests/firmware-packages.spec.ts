@@ -203,7 +203,7 @@ for (const viewport of [
     await dialog.getByRole('button', { name: 'Download', exact: true }).click()
     expect((await download).suggestedFilename()).toBe('pico-s-1.3.0.zip')
     expect(imports).toHaveLength(1)
-    await expect(dialog.getByRole('button', { name: 'Install' })).toHaveCount(0)
+    await expect(dialog.getByRole('button', { name: 'Back up and install' })).toHaveCount(0)
     await dialog.screenshot({
       path: test.info().outputPath(`firmware-machine-${viewport.name}.png`),
     })

@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
 	"github.com/jeffreydwalter/picobrew-pico-pro-firmware/server/internal/firmware"
+	"github.com/jeffreydwalter/picobrew-pico-pro-firmware/server/internal/privatefs"
 )
 
 // These identities are shared with the factory 0.0.119 update verifier.
@@ -32,9 +34,17 @@ func (z ZApplication) FileName() string { return z.name }
 func (z ZApplication) Size() int64      { return z.size }
 func (z ZApplication) Digest() string   { return z.sha256 }
 
+func Z116Application() ZApplication {
+	return ZApplication{version: Z116Version, image: image{
+		name: "zseries_0_0_116.bin", size: 1596368,
+		sha256: "27d9e792f6d7e589b41f29d1e3bd42828d3d1a9f315adc100b03fd53d8256097",
+		blob: "2f2cc9874583f65e7743eb2be0eedef7b28717f0",
+	}}
+}
+
 func ZApplications() [2]ZApplication {
 	return [2]ZApplication{
-		{version: Z116Version, image: image{name: "zseries_0_0_116.bin", size: 1596368, sha256: "27d9e792f6d7e589b41f29d1e3bd42828d3d1a9f315adc100b03fd53d8256097", blob: "2f2cc9874583f65e7743eb2be0eedef7b28717f0"}},
+		Z116Application(),
 		{version: Z119Version, image: image{name: "zseries_0_0_119.bin", size: Z119Size, sha256: Z119Digest, blob: "0c6b60c8c6169ef33213b149ebbba11cf98abc72"}},
 	}
 }
@@ -49,12 +59,24 @@ func zApplicationDirectory(dataDir string) (string, error) {
 }
 
 func (z ZApplication) Read(dataDir string) ([]byte, error) {
-	dir, err := zApplicationDirectory(dataDir)
+	root := filepath.Join(dataDir, "stock-firmware")
+	if err := privatefs.CheckDir(root); err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(root, "z-series-applications")
+	if err := privatefs.CheckDir(dir); err != nil {
+		return nil, err
+	}
+	f, err := privatefs.OpenSource(filepath.Join(dir, z.name))
 	if err != nil {
 		return nil, err
 	}
-	data, err := z.read(filepath.Join(dir, z.name))
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, z.size+1))
 	if err != nil {
+		return nil, err
+	}
+	if err := z.check(data); err != nil {
 		return nil, err
 	}
 	return data, nil

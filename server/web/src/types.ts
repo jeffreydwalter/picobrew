@@ -96,6 +96,7 @@ export interface Capabilities {
   telemetry_forwarding: boolean
   dedicated_pause_resume: boolean
   z_program_maker?: boolean
+  z_program_label_bytes?: number
   z_program_step_capacity?: number
   z_cloud_program_v1?: boolean
   recipe_create_only?: boolean
@@ -427,16 +428,26 @@ export interface FirmwareCatalog extends FirmwareSettings {
 }
 export interface FirmwarePackage extends FirmwareCandidate {
   id: string
+  backed_up?: boolean
   package_bytes: number
   created_at: string
   validation: 'passed'
   provenance: {
-    source: 'upload' | 'github' | 'library'
+    source: 'upload' | 'github' | 'library' | 'backup-history'
     repository?: string
     commit?: string
   }
 }
+export interface FirmwareBackup {
+  device_uid: string
+  model: string
+  version: string
+  package_id: string
+  binary_sha256: string
+  saved_at: string
+}
 export interface MachineFirmware {
+  last_backup?: FirmwareBackup
   can_confirm_stock_startup?: boolean
   stock_restore_wireless?: boolean
   stock_restore_upgrade?: boolean

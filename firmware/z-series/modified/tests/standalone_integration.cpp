@@ -3,6 +3,7 @@
 #include "zseries/standalone.hpp"
 #include "zseries/program_recipe_json.hpp"
 #include "zseries/program_runtime_heater.hpp"
+#include "recipe_record.hpp"
 #include <algorithm>
 #include <cassert>
 #include <cmath>
@@ -205,6 +206,40 @@ void owned_recipe(){World w;auto r=recipe();assert(w.engine.recipe_store(r).ok()
     assert(w.core.commands.session.parameters.water.value==0&&w.core.commands.session.stats.duration_seconds>0);
     w.engine.poll();auto sessions=w.request(PICO_HTTP_GET,"/api/v1/history",nullptr,200);assert(sessions.find("Owned recipe")!=std::string::npos);
 }
+// The Hub can send longer labels in the extended Program Maker record. Compare
+// the two real upload/start paths, including altitude compensation and an
+// unheated step after a hot step. A display name must never change the program.
+void extended_label_program_equivalence() {
+    const char* legacy = R"({"name":"Test brew","steps":[{"name":"Mash","location":2,"target_f":149,"minutes":45,"drain_minutes":3},{"name":"Hot","location":3,"target_f":208,"minutes":30,"drain_minutes":0},{"name":"Unheated","location":4,"target_f":0,"minutes":0,"drain_minutes":1}]})";
+    const char* extended = R"({"z_program":{"Name":"Test brew","IsBeer":true,"UsePicoPakMode":false,"Steps":[{"Name":"Single Step Infusion Mash","StepType":1,"Location":2,"Temp":65,"Time":2700,"Drain":180},{"Name":"Hot","StepType":1,"Location":3,"Temp":97.77777777777777,"Time":1800,"Drain":0},{"Name":"Unheated","StepType":1,"Location":4,"Temp":null,"Time":0,"Drain":60}]}})";
+    for (double boil : {100.0, 93.0}) {
+        std::vector<Instruction> expected;
+        ProgramStats stats;
+        for (auto document : {legacy, extended}) {
+            World w;
+            w.core.temperatures.estimated_boil_celsius = boil;
+            w.request(PICO_HTTP_PUT, "/api/v1/recipes/compare", document, 201);
+            w.request(PICO_HTTP_POST, "/api/v1/commands", R"({"command":"brew","recipe_id":"compare"})", 202);
+            w.adapter.poll();
+            const auto& buffer = w.core.program;
+            const auto& compiled = buffer.record().view;
+            assert(compiled.code_size > 0 && compiled.string_count == 4);
+            if (document == legacy) {
+                expected.assign(compiled.code, compiled.code + compiled.code_size);
+                stats = buffer.stats;
+            } else {
+                assert(std::strcmp(compiled.strings[1], "Single Step Infusion Mash") == 0);
+                assert(expected.size() == compiled.code_size);
+                for (std::size_t i = 0; i < compiled.code_size; ++i) {
+                    assert(expected[i].opcode == compiled.code[i].opcode);
+                    assert(expected[i].argument == compiled.code[i].argument);
+                }
+                assert(stats.duration_seconds == buffer.stats.duration_seconds);
+                assert(stats.maximum_temperature_added_seconds == buffer.stats.maximum_temperature_added_seconds);
+            }
+        }
+    }
+}
 void maker_program() {
     World world;
     const char* path = "/api/v1/recipes/maker";
@@ -255,10 +290,32 @@ void maker_program() {
     assert(instructions.code[2].opcode == OpCode::NoTarget);
 }
 void long_maker_program() {
+    // Original 15- and 20-slot record layouts both stored a 22-byte name
+    // at the start of each 38-byte step. Both must survive a firmware update.
+    for (const auto count : {15u, 20u}) {
+        std::vector<std::uint8_t> original(55 + 38 * count);
+        std::memcpy(original.data(), "old", 4);
+        std::memcpy(original.data() + 21, "Legacy Z", 9);
+        original[53] = count;
+        original[54] = 1;
+        for (unsigned i = 0; i < count; ++i) {
+            auto* step = original.data() + 55 + i * 38;
+            std::memcpy(step, "Review", 7);
+            step[23] = 1; // operator pause
+        }
+        api::Recipe recovered;
+        assert(api::detail::read_recipe_record(recovered, original.data(), original.size()));
+        assert(api::detail::recipe_valid(recovered, true, true, true, true));
+        std::array<std::uint8_t, api::detail::ZRecipeBytes> rewritten{};
+        assert(api::detail::write_recipe_record(rewritten.data(), recovered) == original.size());
+        assert(std::memcmp(rewritten.data(), original.data(), original.size()) == 0);
+    }
     World w;
     const char* path = "/api/v1/recipes/long";
     const auto info = w.request(PICO_HTTP_GET, "/api/v1", nullptr, 200);
     assert(info.find("\"z_program_step_capacity\":20") != std::string::npos);
+    assert(info.find("\"z_program_label_bytes\":31") != std::string::npos);
+    assert(w.request(PICO_HTTP_GET, "/api/v1/recipes", nullptr, 200).find("\"z_program_label_bytes\":31") != std::string::npos);
     assert(info.find("\"step_capacity\":15") != std::string::npos);
     const auto program = [](unsigned count, const std::string& step) {
         std::string json = R"({"Name":"Long brew","IsBeer":true,"UsePicoPakMode":false,"Steps":[)";
@@ -272,17 +329,20 @@ void long_maker_program() {
     // Exercise both the deployed HTTP arena and the worst-size Program Maker
     // fields: quote-escaped label, full timers and a binary64 temperature.
     std::string escaped_label;
-    for (unsigned i = 0; i < 20; ++i) escaped_label += "\\\"";
+    for (unsigned i = 0; i < 31; ++i) escaped_label += "\\\"";
     const std::string active = "{\"Name\":\"" + escaped_label +
         R"(","StepType":1,"Location":6,"Temp":80.12345678901234,"Time":86400,"Drain":7200})";
     const auto largest = w.request(PICO_HTTP_PUT,path,wrap(program(20, active)).c_str(),201);
     assert(largest == w.request(PICO_HTTP_GET,path,nullptr,200));
     w.request(PICO_HTTP_PUT,path,wrap(program(21, active)).c_str(),400);
+    const auto too_long = "{\"Name\":\"" + std::string(32, 'A') + "\",\"StepType\":2}";
+    w.request(PICO_HTTP_PUT,path,wrap(program(1, too_long)).c_str(),400);
     assert(largest == w.request(PICO_HTTP_GET,path,nullptr,200));
 
     // With minimal operator pauses all twenty fit the OEM 64-slot parser.
     // Compare the actual compiled program, then reload the saved checkpoint.
-    auto source = program(20, R"({"Name":"Confirm","StepType":2})");
+    auto source = program(20, R"({"Name":"Single Step Infusion Mash","StepType":2})");
+    source.replace(source.find("Long brew"), 9, "A brewing program with 31 chars");
     const auto stored = w.request(PICO_HTTP_PUT,path,wrap(source).c_str(),200);
     World reopened(&w.files);
     assert(reopened.request(PICO_HTTP_GET,path,nullptr,200) == stored);
@@ -293,12 +353,15 @@ void long_maker_program() {
     const auto& actual = reopened.core.program.record().view;
     const auto& stock = original.record().view;
     assert(actual.string_count == stock.string_count && actual.code_size == stock.code_size);
+    assert(std::strcmp(actual.name, "A brewing program with 31 chars") == 0);
+    assert(std::strcmp(actual.strings[1], "Single Step Infusion Mash") == 0);
     for (unsigned i = 0; i < stock.code_size; ++i)
         assert(actual.code[i].opcode == stock.code[i].opcode && actual.code[i].argument == stock.code[i].argument);
     assert(reopened.dispatch());
     zseries::standalone::BrewRecovery recovery;
     assert(recovery.load(reopened.storage()).ok() && recovery.present());
     assert(recovery.recipe().step_count == 20 && recovery.recipe().steps[19].z.pause);
+    assert(std::strcmp(recovery.recipe().steps[19].name, "Single Step Infusion Mash") == 0);
     ProgramBuffer restored;
     assert(recovery.restore(restored,101325).ok() && restored.record().view.code_size == stock.code_size);
 }
@@ -340,6 +403,64 @@ void input_order(){World w;assert(w.head.encoder.state.menu.count==5&&w.head.enc
     input.delta=0;input.click=true;assert(w.adapter.execute(input).status==202);w.head_tick();w.head_tick();
     assert(!w.head.ui.transient.active&&!w.head.ui.transient.deadline&&w.alarms>0);
     assert(w.head.screens.menu_data.count==1); // Empty catalogue retains Back.
+}
+void scrolling_brew_labels(){
+    World w;
+    auto& screen=w.head.screens;
+    assert(screen.reset()==HeadScreenResult::Ok);
+    auto& slide=screen.slideshow;
+    auto& seen=screen.observed;
+    seen.core.offline=true;
+    seen.runtime.step_name="Single Step Infusion Mash";
+    seen.runtime.substep_name="Heating";
+    std::strcpy(static_cast<HeadDynamicObserved&>(seen).session.name.data(),"An especially long recipe name");
+    assert(slide.initialize(6,UiCommand::None,false,false,true)==HeadWidgetResult::Ok);
+    const auto periodic=[&](unsigned advance){
+        HeadAction action(HeadEffect::ScreensTick);
+        action.argument=w.now+=advance;
+        assert(w.head.flow.services.perform(w.head.flow.services.context,action));
+    };
+    const auto verify_step=[&](const char* expected){
+        const auto original=seen.runtime.step_name;
+        const auto frame=screen.display.pixels;
+        seen.runtime.step_name=expected;
+        assert(slide.draw(7)==HeadWidgetResult::Ok);
+        assert(screen.display.pixels==frame); // includes substep and unchanged title
+        seen.runtime.step_name=original;
+        screen.painter.dirty=false;
+    };
+    periodic(0);verify_step("Single Step Infusion");
+    periodic(699);verify_step("Single Step Infusion");
+    periodic(1);verify_step("ingle Step Infusion ");
+    periodic(4*160);verify_step("e Step Infusion Mash");
+    seen.runtime.step_name="Mash";
+    periodic(1);verify_step("Mash");
+
+    assert(w.head.encoder.rotate(1)==HeadEncoderResult::Ok);
+    assert(slide.entries[slide.encoder.selected].type==1);
+    periodic(0);
+    const auto first=screen.display.pixels;
+    periodic(1000);
+    assert(screen.display.pixels!=first);
+    assert(w.head.encoder.rotate(-1)==HeadEncoderResult::Ok);
+    periodic(0);verify_step("Mash");
+
+    auto r=recipe();
+    std::strcpy(r.name,"An especially long recipe name");
+    assert(w.engine.recipe_store(r).ok() && w.adapter.show_recipes());
+    const auto& marquee=screen.menu.state.marquee;
+    assert(marquee.active);
+    const auto verify_glyph=[&](char expected){
+        auto drawn=screen.display;
+        const char one[]={expected,0};
+        assert(display_glyphs(drawn,*display_font(DisplayFontId::Font6x8),one,sizeof one,
+                              1,marquee.point,true)==DisplayTextResult::Ok);
+        assert(drawn.pixels==screen.display.pixels);
+    };
+    periodic(0);verify_glyph('A');
+    for(unsigned i=0;i<7;++i)periodic(i==1 ? marquee.pause_ms+1 : marquee.step_ms+1);
+    assert(marquee.source_x==7);
+    verify_glyph('n');
 }
 void sous_vide_programs(){
     for(bool keg:{false,true}){
@@ -1406,8 +1527,9 @@ void group_interlocks() {
 int main(int argc,char** argv){if(argc==4&&!std::strcmp(argv[1],"original-z")){for(double boil:{100.,93.})compare_archived_program(test_file(argv[2]),test_file(argv[3]),false,boil);return 0;}
     if(argc==3&&!std::strcmp(argv[1],"pak-corpus")){compare_pak_corpus(argv[2]);return 0;}assert(argc==2);const std::string test=argv[1];
     if(test=="group-owner")group_owner_programs();else if(test=="group-owner-invalid")group_owner_validation();else if(test=="kit-dial")kit_strength_on_dial();else if(test=="still-programs")still_native_programs();else if(test=="still-pairing")still_pairing();else if(test=="still-stock")stock_still_session();else if(test=="still-session")still_session();else if(test=="pak-input")reject_pak_changes();else if(test=="group-brew")group_brew();else if(test=="group-routines")group_routines();else if(test=="group-interlocks")group_interlocks();
-    else if(test=="long-maker")long_maker_program();
+    else if(test=="long-maker")long_maker_program();else if(test=="brew-labels")scrolling_brew_labels();
     else if(test=="maker")maker_program();else if(test=="recipe")owned_recipe();else if(test=="storage")storage_preflight();else if(test=="unheated")no_target();
+    else if(test=="equivalent-z-labels")extended_label_program_equivalence();
     else if(test=="stop")stop_guard();else if(test=="input")input_order();else if(test=="offline")offline_and_reservation();
     else if(test=="settings")settings_and_display();else if(test=="status")status_fields();
     else if(test=="session-controls")dedicated_session_controls();else if(test=="recovery")recovery_restart();else if(test=="recovery-pause")recovery_unheated_and_pause();

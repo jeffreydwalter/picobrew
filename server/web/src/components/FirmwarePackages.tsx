@@ -2,10 +2,16 @@ import { useState, type FormEvent } from 'react'
 import { Download, RefreshCw } from 'lucide-react'
 import { useHub, useResource } from '../context'
 import { api, download, errorMessage } from '../lib/api'
-import type { FirmwareCandidate, FirmwarePackage, MachineFirmware, FirmwareUpdates } from '../types'
+import type {
+  FirmwareBackup,
+  FirmwareCandidate,
+  FirmwarePackage,
+  MachineFirmware,
+  FirmwareUpdates,
+} from '../types'
 import { Button, ErrorBanner, Field, Loading, Modal } from './ui'
-import { StockRestoreGuide } from './StockRestoreGuide'
-import { usbModels } from './USBInstructions'
+import { StockSetupGuide } from './StockSetupGuide'
+import { usbModels, type USBAction } from './USBInstructions'
 
 function firmwareModelName(model: string) {
   return model === 'pico-s'
@@ -27,6 +33,7 @@ const packageSources = {
   catalog: 'Release catalog',
   upload: 'Local upload',
   saved: 'Saved package',
+  backup: 'Firmware backup',
 }
 
 function matchesWirelessPackage(item: FirmwareCandidate, machine: MachineFirmware | null) {
@@ -73,7 +80,8 @@ export function MachineFirmwareDialog({
   const updates = useResource<FirmwareUpdates>('/firmware/updates', 60000)
   const [chosen, setChosen] = useState('')
   const [activity, setActivity] = useState('')
-  const [restoreUID, setRestoreUID] = useState('')
+  const [usbReview, setUSBReview] = useState<{ uid: string; action: USBAction } | null>(null)
+  const [backupFailed, setBackupFailed] = useState(false)
   const [wirelessReview, setWirelessReview] = useState<{ uid: string; reviewed: boolean } | null>(
     null
   )
@@ -92,6 +100,30 @@ export function MachineFirmwareDialog({
       ? pendingStock?.device_uid
       : machine.device_uid
     : undefined
+  const wirelessBackup =
+    !!machine?.device_uid && machine.install_supported && !machine.retry_package_id
+  async function backUpFirmware() {
+    if (!machine?.device_uid || !wirelessBackup || activity) return
+    setActivity('Backing up the installed firmware…')
+    setVerificationError('')
+    setBackupFailed(false)
+    try {
+      const backup = await api<FirmwareBackup>(
+        `/devices/${encodeURIComponent(deviceID)}/firmware/backup`,
+        {
+          method: 'POST',
+          body: { device_uid: machine.device_uid },
+        }
+      )
+      firmware.setData((current) => current && { ...current, last_backup: backup })
+      hub.notify(`Firmware ${backup.version} backed up on the Hub.`)
+    } catch (error) {
+      setVerificationError(errorMessage(error))
+      setBackupFailed(true)
+    } finally {
+      setActivity('')
+    }
+  }
   async function confirmStockStartup() {
     if (!pendingStock || !machine?.can_confirm_stock_startup || !!activity) return
     setActivity('Saving startup confirmation…')
@@ -146,10 +178,14 @@ export function MachineFirmwareDialog({
     }
   }
   for (const item of machine?.packages || []) {
-    if (!items.has(item.id) && matchesWirelessPackage(item, machine)) {
+    if ((item.backed_up || !items.has(item.id)) && matchesWirelessPackage(item, machine)) {
       items.set(item.id, {
         ...item,
-        source: item.provenance?.source === 'upload' ? 'upload' : 'saved',
+        source: item.backed_up
+          ? 'backup'
+          : item.provenance?.source === 'upload'
+            ? 'upload'
+            : 'saved',
       })
     }
   }
@@ -158,10 +194,11 @@ export function MachineFirmwareDialog({
     versionCounts.set(firmware_version, (versionCounts.get(firmware_version) || 0) + 1)
   }
   const versions = [...items].sort(
-    ([, a], [, b]) =>
+    ([idA, a], [idB, b]) =>
       Number(a.firmware_version.startsWith('preview')) -
         Number(b.firmware_version.startsWith('preview')) ||
-      b.firmware_version.localeCompare(a.firmware_version, 'en', { numeric: true })
+      b.firmware_version.localeCompare(a.firmware_version, 'en', { numeric: true }) ||
+      idA.localeCompare(idB, 'en')
   )
   const id = items.has(chosen)
     ? chosen
@@ -181,7 +218,7 @@ export function MachineFirmwareDialog({
     ? 'Resume update'
     : alreadyInstalled
       ? 'Already installed'
-      : 'Install'
+      : 'Back up and install'
   async function checkUpdates() {
     setActivity('Checking…')
     setVerificationError('')
@@ -214,13 +251,16 @@ export function MachineFirmwareDialog({
         hub.notify('Firmware update started.')
       } else {
         await download(
-          `/firmware/packages/${id}/download`,
+          selected.source === 'backup'
+            ? `/firmware/backups/${id}/download`
+            : `/firmware/packages/${id}/download`,
           `${selected.model}-${selected.display_variant ? selected.display_variant + '-' : ''}${selected.firmware_version}.zip`
         )
       }
       firmware.reload()
     } catch (error) {
       setVerificationError(errorMessage(error))
+      if (install) setBackupFailed(true)
     } finally {
       setActivity('')
     }
@@ -262,7 +302,9 @@ export function MachineFirmwareDialog({
       >
         <p>
           {wirelessReview.reviewed
-            ? 'The Hub will verify both original images, write them over Wi-Fi, and restart this brewer. Keep the brewer powered on.'
+            ? resumeStock
+              ? 'The Hub will continue the interrupted restoration. Keep the brewer powered on.'
+              : 'The Hub backs up your current firmware before it installs the verified factory images over Wi-Fi. Keep the brewer powered on until it restarts.'
             : 'Returning to original firmware removes standalone controls, the local website, and Hub wireless updates. Returning to custom firmware requires USB.'}
         </p>
         {!wirelessReview.reviewed && (
@@ -296,13 +338,14 @@ export function MachineFirmwareDialog({
       </Modal>
     )
   }
-  if (machine && restoreTarget && eligibleRestoreUID && restoreUID === eligibleRestoreUID) {
+  if (machine && restoreTarget && eligibleRestoreUID && usbReview?.uid === eligibleRestoreUID) {
     return (
-      <StockRestoreGuide
+      <StockSetupGuide
         model={restoreTarget.model}
+        operation={usbReview.action}
         deviceID={deviceID}
         display={machine.verified_display_variant}
-        onClose={() => setRestoreUID('')}
+        onClose={() => setUSBReview(null)}
       />
     )
   }
@@ -322,6 +365,54 @@ export function MachineFirmwareDialog({
               <span>Current version: {firmware.data.current_version || 'Not reported'}</span>
             </div>
             <p role="status">{firmware.data.reason}</p>
+            {(wirelessBackup || eligibleRestoreUID || machine?.last_backup) && (
+              <div className="inline-actions">
+                {wirelessBackup && (
+                  <Button
+                    variant="secondary"
+                    disabled={!!activity || saving}
+                    onClick={() => void backUpFirmware()}
+                  >
+                    Back up firmware
+                  </Button>
+                )}
+                {eligibleRestoreUID && (!wirelessBackup || backupFailed) && (
+                  <Button
+                    variant="secondary"
+                    disabled={!!activity || saving}
+                    onClick={() => setUSBReview({ uid: eligibleRestoreUID, action: 'backup' })}
+                  >
+                    Back up firmware via USB
+                  </Button>
+                )}
+                {eligibleRestoreUID &&
+                  (!wirelessBackup || backupFailed) &&
+                  !machine?.retry_package_id && (
+                    <Button
+                      variant="secondary"
+                      disabled={!!activity || saving}
+                      onClick={() => setUSBReview({ uid: eligibleRestoreUID, action: 'install' })}
+                    >
+                      Back up and install via USB
+                    </Button>
+                  )}
+                {machine?.last_backup && (
+                  <a
+                    className="button secondary"
+                    href={`/api/v1/firmware/backups/${machine.last_backup.package_id}/download`}
+                    download
+                  >
+                    <Download size={16} /> Download backup
+                  </a>
+                )}
+              </div>
+            )}
+            {machine?.last_backup && (
+              <p className="help-text">
+                Last backup: {machine.last_backup.version} ·{' '}
+                {new Date(machine.last_backup.saved_at).toLocaleString()}
+              </p>
+            )}
             {firmware.data.last_install && (
               <p role="status">
                 Last update ({firmware.data.last_install.state}):{' '}
@@ -397,6 +488,12 @@ export function MachineFirmwareDialog({
                 ))}
               </select>
             </Field>
+            {supportsInstall && !alreadyInstalled && !resuming && (
+              <p className="help-text">
+                The Hub saves and verifies firmware {machine?.current_version} before it installs{' '}
+                {selected?.firmware_version}.
+              </p>
+            )}
             <div className="inline-actions">
               {supportsInstall && (
                 <Button
@@ -462,7 +559,7 @@ export function MachineFirmwareDialog({
                 <Button
                   variant="secondary"
                   disabled={!!activity || saving}
-                  onClick={() => setRestoreUID(eligibleRestoreUID)}
+                  onClick={() => setUSBReview({ uid: eligibleRestoreUID, action: 'restore' })}
                 >
                   Restore original firmware via USB
                 </Button>

@@ -1,10 +1,9 @@
 import { useState } from 'react'
-import { RefreshCw } from 'lucide-react'
+import { Download, RefreshCw } from 'lucide-react'
 import { useResource } from '../context'
 import { api, errorMessage } from '../lib/api'
 import { dateLabel } from '../lib/utils'
 import { Button, ErrorBanner, Modal } from './ui'
-import { StockZFactoryImages } from './StockZFactoryImages'
 
 type Offer = {
   state:
@@ -39,11 +38,25 @@ export function StockZFirmware({
   const status = useResource<Offer>(path, 10000)
   const [acknowledged, acknowledge] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [factoryFiles, setFactoryFiles] = useState(false)
+  const [savedVersion, setSavedVersion] = useState('')
   const [error, setError] = useState('')
   const offer = status.data
   const pending = offer?.state === 'offered' || offer?.state === 'reported'
   const available = offer?.eligible && !pending && offer.current_version === '0.0.116'
+  const imagePath = offer && '/stock-z-firmware-images/' + encodeURIComponent(offer.current_version)
+  async function backup() {
+    if (!offer || !imagePath || status.error || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await api(imagePath, { method: 'PUT' })
+      setSavedVersion(offer.current_version)
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
   async function change() {
     if (busy || status.error || !offer || (!pending && !(available && acknowledged))) return
     setBusy(true)
@@ -74,13 +87,6 @@ export function StockZFirmware({
       setBusy(false)
     }
   }
-  if (factoryFiles)
-    return (
-      <StockZFactoryImages
-        initialVersion={offer?.current_version}
-        onClose={() => setFactoryFiles(false)}
-      />
-    )
   return (
     <Modal
       title={machine.name + ' firmware'}
@@ -131,14 +137,14 @@ export function StockZFirmware({
           {available && (
             <>
               <p>
-                At its next check-in, this Z can download PicoBrew factory firmware{' '}
-                {offer.target_version} and restart. The Hub and brewer need access to PicoBrew’s
-                download server. Keep the module powered throughout the update.
+                The Hub saves and verifies the original {offer.current_version} application before
+                offering {offer.target_version}. At its next check-in, the Z can download the update
+                and restart. Keep the module powered throughout the update.
               </p>
               <p>
-                To restore this exact {offer.current_version} installation later, make a verified
-                USB backup first. This wireless update creates no backup. Once the brewer fetches
-                the update, withdrawing the offer cannot stop installation.
+                To preserve this module’s settings, calibration and other flash slots, make a full
+                USB backup before updating. Withdrawing an offer cannot stop a download already
+                underway.
               </p>
               <label className="checkbox-row">
                 <input
@@ -156,9 +162,23 @@ export function StockZFirmware({
       <Button variant="ghost" disabled={busy || status.loading} onClick={status.reload}>
         <RefreshCw size={15} /> Refresh status
       </Button>
-      <Button variant="secondary" disabled={busy} onClick={() => setFactoryFiles(true)}>
-        Factory firmware files
-      </Button>
+      {offer &&
+        (savedVersion === offer.current_version ? (
+          <>
+            <p role="status">Factory firmware {savedVersion} is backed up on the Hub.</p>
+            <a className="button secondary" href={'/api/v1' + imagePath + '/download'} download>
+              <Download size={16} /> Download backup
+            </a>
+          </>
+        ) : (
+          <Button
+            variant="secondary"
+            disabled={busy || !!status.error}
+            onClick={() => void backup()}
+          >
+            Back up firmware
+          </Button>
+        ))}
       <section>
         <h3>Using factory 0.0.119?</h3>
         <p>

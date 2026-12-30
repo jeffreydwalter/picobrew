@@ -190,6 +190,7 @@ func (s *Server) deleteRecipe(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) adaptRecipe(w http.ResponseWriter, r *http.Request) {
 	var in struct {
+		DeviceID    string  `json:"device_id,omitempty"`
 		ProfileID   string  `json:"profile_id"`
 		BatchLiters float64 `json:"batch_liters"`
 	}
@@ -206,7 +207,27 @@ func (s *Server) adaptRecipe(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, 400, "profile", "Unknown machine profile")
 		return
 	}
-	adapted, e := recipe.Translate(v, p, in.BatchLiters)
+	var caps domain.Capabilities
+	if in.DeviceID != "" {
+		s.mu.RLock()
+		d := s.devices[in.DeviceID]
+		s.mu.RUnlock()
+		if d == nil {
+			s.fail(w, 404, "device_not_found", "Machine not found")
+			return
+		}
+		d.mu.RLock()
+		matches := profileMatchesModel(p.ID, d.view.Model)
+		if d.view.Capabilities != nil {
+			caps = *d.view.Capabilities
+		}
+		d.mu.RUnlock()
+		if !matches {
+			s.fail(w, 422, "profile_mismatch", "Choose the profile that matches the target machine")
+			return
+		}
+	}
+	adapted, e := recipe.TranslateForDevice(v, p, in.BatchLiters, caps)
 	if e != nil {
 		s.fail(w, 422, "adaptation", e.Error())
 		return
@@ -264,7 +285,21 @@ func (s *Server) deploy(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, 409, "profile_changed", "Equipment calibration changed; preview the adaptation again before sending it")
 		return
 	}
-	a, e := recipe.Translate(v, p, in.BatchLiters)
+	status, e := s.verifiedStatus(r.Context(), d)
+	if e != nil {
+		s.deviceError(w, e)
+		return
+	}
+	if status.Busy || status.Stopped || !status.Ready {
+		s.fail(w, 409, "machine_not_idle", "The machine must be ready at its main menu before recipe deployment")
+		return
+	}
+	caps, e := d.adapter.Discover(r.Context())
+	if e != nil {
+		s.deviceError(w, e)
+		return
+	}
+	a, e := recipe.TranslateForDevice(v, p, in.BatchLiters, caps)
 	if e != nil {
 		s.fail(w, 422, "adaptation", e.Error())
 		return
@@ -277,21 +312,7 @@ func (s *Server) deploy(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, 422, "unsupported_deployment", message)
 		return
 	}
-	status, e := s.verifiedStatus(r.Context(), d)
-	if e != nil {
-		s.deviceError(w, e)
-		return
-	}
-	if status.Busy || status.Stopped || !status.Ready {
-		s.fail(w, 409, "machine_not_idle", "The machine must be ready at its main menu before recipe deployment")
-		return
-	}
 	native := *a.MachineRecipe
-	caps, e := d.adapter.Discover(r.Context())
-	if e != nil {
-		s.deviceError(w, e)
-		return
-	}
 	if issue := recipeCapabilityIssue(caps, native); issue != "" {
 		s.fail(w, 422, "unsupported_recipe", issue)
 		return

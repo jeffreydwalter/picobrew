@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jeffreydwalter/picobrew-pico-pro-firmware/server/internal/firmware"
 	"github.com/jeffreydwalter/picobrew-pico-pro-firmware/server/internal/stockfirmware"
 	"github.com/jeffreydwalter/picobrew-pico-pro-firmware/server/internal/store"
 )
@@ -174,6 +175,13 @@ func (s *Server) stockZUpdateOffer(uid, firmware string, boiler int) (string, er
 		if err != nil || busy {
 			return "", err
 		}
+		// A saved offer can outlive its archive, including after a restore
+		// of an older Hub database. A brewer check-in can only read it.
+		if _, err := stockfirmware.Z116Application().Read(s.cfg.DataDir); err != nil {
+			s.cfg.Logger.Warn("Withdrawing factory Z update because its original application archive is unavailable", "error", err)
+			record.State = "withdrawn"
+			break
+		}
 		address = stockZUpdateAddress
 		record.Delivered = true
 		record.State = "reported"
@@ -241,17 +249,29 @@ func (s *Server) stockZSyncFirmware(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, 409, "stock_z_firmware", view.Reason)
 			return
 		}
+		original := stockfirmware.Z116Application()
 		if record.pending() && now.Before(record.ExpiresAt) {
-			s.json(w, 200, view)
-			return
+			if _, err := original.Read(s.cfg.DataDir); err == nil {
+				s.json(w, 200, view)
+				return
+			}
 		}
 		// Network verification can take seconds. Leave check-ins and
 		// revocations available throughout and recheck enrollment afterwards.
 		s.stockZSyncMu.Unlock()
 		verifyErr := verifyStockZUpdate(r.Context(), s.stockZImageClient)
+		var archiveErr error
+		if verifyErr == nil {
+			archiveErr = original.Save(r.Context(), s.cfg.DataDir, &firmware.GitHub{HTTP: s.stockZImageClient})
+		}
 		s.stockZSyncMu.Lock()
 		if verifyErr != nil {
 			s.fail(w, 502, "stock_z_firmware_source", "The Hub could not verify PicoBrew’s 0.0.119 firmware download. No update was offered.")
+			return
+		}
+		if archiveErr != nil {
+			s.cfg.Logger.Warn("Could not preserve factory Z application before update", "error", archiveErr)
+			s.fail(w, 502, "stock_z_firmware_backup", "The Hub could not save and verify the outgoing 0.0.116 factory application. The update was withheld.")
 			return
 		}
 		current, err := s.stockZSyncForWire(uid)

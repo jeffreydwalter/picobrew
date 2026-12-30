@@ -25,10 +25,10 @@
       "source": "app.js",
       "content_type": "application/javascript; charset=utf-8",
       "content_encoding": "gzip",
-      "length": 18358,
-      "source_length": 62404,
-      "source_sha256": "8f057e2bf63186021603fc5430ac98dfd0e6c7ac2a18b79da1aea11eee48dd8a",
-      "sha256": "6250d61e6ec834cf215b8de7ef8adc980e60a595e846f647b46e3893218f05b8",
+      "length": 18398,
+      "source_length": 62587,
+      "source_sha256": "95de2ea63c929bbb9efd8f8d37453b0b3f4edcf1bc8a5080094e513657c07534",
+      "sha256": "d27cbaed57af99d1528fa8125bc7abac139c431753f9852f28239c85a805ba54",
       "file_path": "/common/web/app.js.gz"
     },
     {

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,12 +18,24 @@ import (
 )
 
 func TestStockRestoreTransitionsAndAcknowledgments(t *testing.T) {
-	for _, fault := range []string{"", "identity", "capability", "worker_hash", "app_chunk", "recovery_readback", "commit_lost", "reboot_lost", "persist_before_commit", "resume_commit", "resume_reboot", "resume_slot", "unknown_stage"} {
+	for _, fault := range []string{"", "identity", "capability", "worker_hash", "app_chunk", "recovery_readback", "commit_lost", "reboot_lost", "persist_before_commit", "resume_commit", "resume_reboot", "resume_slot", "unknown_stage", "missing_backup", "changed_backup", "legacy_preparing"} {
 		t.Run(fault, func(t *testing.T) {
 			uid, model, key := "test-brewer", "pico-s", strings.Repeat("a", 64)
 			app := otaIdentity{UID: uid, Model: model, Digest: strings.Repeat("a", 64)}
 			images := stockfirmware.RestoreImages{Worker: bytes.Repeat([]byte("w"), 1100), Application: bytes.Repeat([]byte("a"), 1900), Recovery: bytes.Repeat([]byte("r"), 1300)}
+			assets, hashes := webBackupFixture(t)
+			receipt := &firmware.BackupReceipt{RunningImage: ccRunningImage(app, 256, "1.0.0")}
+			receipt.WebSHA256 = hashes
+			if fault == "changed_backup" {
+				receipt.WebSHA256[0] = receipt.WebSHA256[1]
+			}
+			if fault == "missing_backup" || fault == "legacy_preparing" || strings.HasPrefix(fault, "resume") {
+				receipt = nil
+			}
 			phase, previous := "normal", ""
+			if fault == "legacy_preparing" {
+				previous = "preparing"
+			}
 			state := stockState{OK: true, UID: uid}
 			if fault == "resume_commit" || fault == "resume_reboot" {
 				phase = "worker"
@@ -60,11 +73,16 @@ func TestStockRestoreTransitionsAndAcknowledgments(t *testing.T) {
 					mutations = append(mutations, op)
 				}
 				if phase == "normal" {
+					if i := slices.Index(backupTestPaths, op); i >= 0 {
+						w.Header().Set("Content-Encoding", "gzip")
+						_, _ = w.Write(assets[i])
+						return
+					}
 					switch op {
 					case "/ota":
 						reply(otaState{otaIdentity: app, Size: 256, OK: true})
 					case "":
-						reply(map[string]any{"model": model, "hub_ota_v1": true, "stock_restore_ota_v1": fault != "capability"})
+						reply(map[string]any{"model": model, "firmware_version": "1.0.0", "hub_ota_v1": true, "stock_restore_ota_v1": fault != "capability"})
 					case "/ota/stock/prepare":
 						if body["sha256"] != app.Digest || body["device_uid"] != uid {
 							t.Error("preparation not bound to old image and UID")
@@ -185,7 +203,7 @@ func TestStockRestoreTransitionsAndAcknowledgments(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = p.RestoreStock(context.Background(), uid, model, images, previous, func(stage string) error {
+			err = p.RestoreStock(context.Background(), uid, model, images, previous, receipt, func(stage string) error {
 				stages = append(stages, stage)
 				if stage == "committing" && fault == "persist_before_commit" {
 					return io.ErrUnexpectedEOF
@@ -210,7 +228,7 @@ func TestStockRestoreTransitionsAndAcknowledgments(t *testing.T) {
 			if !success && fault != "reboot_lost" && contains(mutations, "/stock/reboot") {
 				t.Fatal("reboot after failure")
 			}
-			if fault == "unknown_stage" || fault == "capability" {
+			if fault == "unknown_stage" || fault == "capability" || fault == "changed_backup" || fault == "missing_backup" || fault == "legacy_preparing" {
 				if len(mutations) != 0 {
 					t.Fatal(mutations)
 				}

@@ -10,7 +10,11 @@ import (
 
 // A stock Z request can hold at most 20 named pauses in its 64-slot JSON pool.
 // Standalone firmware has room for 20 steps of either type.
-const MaxZProgramSteps = 20
+const (
+	MaxZProgramSteps    = 20
+	StockZLabelBytes    = 20
+	ExtendedZLabelBytes = 31
+)
 
 // ZProgram is the local Program Maker format. The archived cloud format
 // assigns different meanings to the same numeric locations.
@@ -56,16 +60,34 @@ func (s *ZProgramStep) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+func (c Capabilities) ZProgramLabelLimit() int {
+	if c.Model == "z-series" && c.ZProgramMaker && c.ZProgramLabelBytes >= StockZLabelBytes {
+		return min(c.ZProgramLabelBytes, ExtendedZLabelBytes)
+	}
+	return StockZLabelBytes
+}
+
+// Validate checks a stock Program Maker file, including its editor's label limit.
 func (p ZProgram) Validate() error {
+	return p.ValidateLabelLimit(StockZLabelBytes)
+}
+
+func (p ZProgram) ValidateLabelLimit(limit int) error {
+	if limit < StockZLabelBytes || limit > ExtendedZLabelBytes {
+		return errors.New("unsupported Z program label limit")
+	}
 	validName := func(s string) bool {
-		return strings.TrimSpace(s) != "" && len(s) <= 20 && strings.IndexFunc(s, func(c rune) bool { return c < 32 || c > 126 }) < 0
+		return strings.TrimSpace(s) != "" && len(s) <= limit && strings.IndexFunc(s, func(c rune) bool { return c < 32 || c > 126 }) < 0
 	}
 	if !validName(p.Name) || len(p.Steps) < 1 || len(p.Steps) > MaxZProgramSteps {
-		return fmt.Errorf("Z programs require a printable name of up to 20 characters and 1–%d steps", MaxZProgramSteps)
+		return fmt.Errorf("Z programs require a printable name of up to %d characters and 1–%d steps", limit, MaxZProgramSteps)
 	}
 	for i, s := range p.Steps {
-		if !validName(s.Name) || s.Time != nil && (*s.Time < 0 || *s.Time > 86400) {
-			return fmt.Errorf("check the name or duration of Z step %d", i+1)
+		if !validName(s.Name) {
+			return fmt.Errorf("Z step %d requires a printable name of up to %d characters", i+1, limit)
+		}
+		if s.Time != nil && (*s.Time < 0 || *s.Time > 86400) {
+			return fmt.Errorf("check the duration of Z step %d", i+1)
 		}
 		switch s.Type {
 		case 1:

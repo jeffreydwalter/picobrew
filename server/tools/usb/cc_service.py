@@ -256,10 +256,15 @@ def run(action, model, port, display, data_dir, confirm, progress, *, job_key_pa
     if expected_uid is not None and device_uid.decode("ascii") != expected_uid:
         raise CCError("The connected Pico has a different identity from the selected Hub machine.")
     uid = hashlib.sha256(device_uid).hexdigest()
-    source = _original(data, name, uid, capture, cc)
     if action == "backup":
-        progress("Both flash reads matched. The capture is saved in the Hub.")
+        # A standalone capture is complete even on a Hub with no usable OEM
+        # recovery material. Only a possible factory application needs the
+        # extra qualification for the stock restoration archive.
+        if application is not None and install._image_metadata(application) == install._expected_public(install.APP_NAME, name):
+            _original(data, name, uid, capture, cc)
+        progress(f"Both flash reads matched. The backup is saved at {capture.relative_to(data)} in the Hub data directory.")
         return
+    source = _original(data, name, uid, capture, cc)
     target_args = ["--model", model] + (["--display", display] if display else [])
     if source is not None:
         source_args = ["--backup", str(source), "--stock-profile", *target_args]

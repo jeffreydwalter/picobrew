@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -90,6 +91,9 @@ func TestStockZFirmwareArchiveSaveRestartAndRepair(t *testing.T) {
 				if code, _ := request(t, c, http.MethodGet, h.URL+endpoint+"/download", "", nil, nil); code != http.StatusNotFound {
 					t.Fatalf("missing download: %d", code)
 				}
+				if _, err := os.Lstat(filepath.Join(dir, "stock-firmware")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("browsing a fresh archive created disk state: %v", err)
+				}
 				s.stockZImageClient.Transport = source
 				code, body := request(t, c, http.MethodPut, h.URL+endpoint, csrf, nil, nil)
 				want.Saved = true
@@ -113,6 +117,14 @@ func TestStockZFirmwareArchiveSaveRestartAndRepair(t *testing.T) {
 					t.Fatalf("offline idempotent save: %d %s", code, body)
 				}
 				download := h.URL + endpoint + "/download"
+				if runtime.GOOS != "windows" {
+					if err := os.Chmod(path, 0400); err != nil {
+						t.Fatal(err)
+					}
+					if !stockZArchiveList(t, c, h.URL)[version].Saved {
+						t.Fatal("valid read-only archive was unavailable")
+					}
+				}
 				resp, err := c.Get(download)
 				if err != nil {
 					t.Fatal(err)
@@ -123,6 +135,18 @@ func TestStockZFirmwareArchiveSaveRestartAndRepair(t *testing.T) {
 				if readErr != nil || resp.StatusCode != http.StatusOK || resp.ContentLength != want.Bytes || !bytes.Equal(export, image) ||
 					resp.Header.Get("Content-Type") != "application/octet-stream" || mimeErr != nil || disposition != "attachment" || params["filename"] != name {
 					t.Fatalf("offline download: status %d, %d bytes, headers %v, read %v", resp.StatusCode, len(export), resp.Header, readErr)
+				}
+				if runtime.GOOS != "windows" {
+					fi, err := os.Stat(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if fi.Mode().Perm() != 0400 {
+						t.Fatalf("browsing changed the archive permissions to %v", fi.Mode().Perm())
+					}
+					if err := os.Chmod(path, 0600); err != nil {
+						t.Fatal(err)
+					}
 				}
 				corrupt := bytes.Clone(image)
 				corrupt[len(corrupt)-1] ^= 0xff

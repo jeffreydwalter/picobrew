@@ -116,10 +116,12 @@ var endpoints = []endpoint{
 	{"POST", "/firmware/packages", "Upload and validate a complete firmware ZIP", nil},
 	{"GET", "/firmware/packages/{packageID}", "Read saved package metadata and acquisition provenance", nil},
 	{"DELETE", "/firmware/packages/{packageID}", "Remove a firmware package from the Hub", nil},
+	{"GET", "/firmware/backups/{packageID}/download", "Download the verified firmware backup saved on this Hub", nil},
 	{"GET", "/firmware/packages/{packageID}/download", "Download the package after verifying its cached archive hash", nil},
 	{"POST", "/devices/{id}/firmware/stock-started", "Record owner observation of OEM startup after both original firmware images were verified", map[string]any{"device_uid": "authenticated-device-uid", "started": "2026-01-01T00:00:00Z"}},
 	{"POST", "/devices/{id}/firmware/restore-stock", "Restore verified original firmware over Wi-Fi on a qualified Pico S/Pro", map[string]any{"device_uid": "authenticated-device-uid", "acknowledge_loss_of_hub": true, "confirm_restore": true}},
-	{"POST", "/devices/{id}/firmware/install", "Install a validated OTA package on an idle, recovery-equipped Pico S/Pro", map[string]any{"device_uid": "authenticated-device-uid", "package_id": strings.Repeat("a", 64), "confirm": true}},
+	{"POST", "/devices/{id}/firmware/backup", "Back up the running firmware of a paired machine without installing an update", map[string]any{"device_uid": "authenticated-device-uid"}},
+	{"POST", "/devices/{id}/firmware/install", "Back up the running firmware and install a validated OTA package on a compatible idle device", map[string]any{"device_uid": "authenticated-device-uid", "package_id": strings.Repeat("a", 64), "confirm": true}},
 	{"GET", "/devices/{id}/firmware", "Read model-scoped firmware packages and installation availability", nil},
 	{"PUT", "/devices/{id}/firmware/hardware", "Record an independently verified C display controller for this pinned appliance", map[string]any{"device_uid": "authenticated-device-uid", "display_variant": "ssd1325"}},
 }
@@ -475,9 +477,18 @@ func addFirmwareSchemas(values schemaMap) {
 	values["FirmwareSettingsInput"] = schemaObject(sourceProperties, "repository")
 	values["FirmwareStockObservation"] = schemaObject(schemaMap{"device_uid": stringSchema(), "started": stringSchema()}, "device_uid", "started")
 	values["FirmwareStockInput"] = schemaObject(schemaMap{"device_uid": stringSchema(), "acknowledge_loss_of_hub": schemaMap{"type": "boolean", "enum": []bool{true}}, "confirm_restore": schemaMap{"type": "boolean", "enum": []bool{true}}}, "device_uid", "acknowledge_loss_of_hub", "confirm_restore")
-	values["FirmwareStockReceipt"] = schemaObject(schemaMap{"device_uid": stringSchema(), "model": stringSchema(), "stage": stringSchema(), "state": stringSchema(), "started": stringSchema(), "message": stringSchema()}, "device_uid", "model", "stage", "state", "started", "message")
+	values["FirmwareStockReceipt"] = schemaObject(schemaMap{"backup": schemaRef("FirmwareBackupReceipt"), "device_uid": stringSchema(), "model": stringSchema(), "stage": stringSchema(), "state": stringSchema(), "started": stringSchema(), "message": stringSchema()}, "device_uid", "model", "stage", "state", "started", "message")
 	values["FirmwareInstallInput"] = schemaObject(schemaMap{"device_uid": stringSchema(), "package_id": hash, "confirm": schemaMap{"type": "boolean", "enum": []bool{true}}}, "device_uid", "package_id", "confirm")
-	values["FirmwareInstallReceipt"] = schemaObject(schemaMap{"replaces_package_id": hash, "device_uid": stringSchema(), "model": stringSchema(), "package_id": hash, "started": stringSchema(), "stage": stringSchema(), "state": stringSchema(), "message": stringSchema()}, "device_uid", "model", "package_id", "started", "state", "message")
+	values["FirmwareBackupInput"] = schemaObject(schemaMap{"device_uid": stringSchema()}, "device_uid")
+	values["FirmwareBackupReceipt"] = schemaObject(schemaMap{
+		"device_uid": stringSchema(), "model": stringSchema(), "display_variant": displayVariant,
+		"version": stringSchema(), "ota_protocol": stringSchema(), "binary_sha256": hash,
+		"binary_bytes": schemaMap{"type": "integer", "minimum": 1}, "package_id": hash,
+		"running_bank": schemaMap{"type": "integer", "enum": []int{0, 1}}, "bootstrap_sha256": hash,
+		"web_sha256": schemaMap{"type": "array", "minItems": 5, "maxItems": 5, "items": hash},
+		"saved_at":   schemaMap{"type": "string", "format": "date-time"},
+	}, "device_uid", "model", "version", "binary_sha256", "binary_bytes", "package_id", "saved_at")
+	values["FirmwareInstallReceipt"] = schemaObject(schemaMap{"backup": schemaRef("FirmwareBackupReceipt"), "replaces_package_id": hash, "device_uid": stringSchema(), "model": stringSchema(), "package_id": hash, "started": stringSchema(), "stage": stringSchema(), "state": stringSchema(), "message": stringSchema()}, "device_uid", "model", "package_id", "started", "state", "message")
 	values["FirmwareImportInput"] = schemaObject(schemaMap{"repository": stringSchema(), "commit": commit, "model": model, "display_variant": displayVariant}, "repository", "commit", "model")
 	values["FirmwareHardwareInput"] = schemaObject(schemaMap{"device_uid": stringSchema(), "display_variant": displayVariant}, "device_uid", "display_variant")
 	values["FirmwareHardware"] = schemaObject(schemaMap{"device_uid": stringSchema(), "display_variant": displayVariant, "verified_at": schemaMap{"type": "string", "format": "date-time"}}, "device_uid", "display_variant", "verified_at")
@@ -495,7 +506,7 @@ func addFirmwareSchemas(values schemaMap) {
 	required := []string{"model", "model_family", "firmware_version", "binary_sha256", "binary_bytes"}
 	values["FirmwareCandidate"] = schemaObject(candidate, required...)
 	values["FirmwareProvenance"] = schemaObject(schemaMap{
-		"source":     schemaMap{"type": "string", "enum": []string{"upload", "github", "library"}},
+		"source":     schemaMap{"type": "string", "enum": []string{"upload", "github", "library", firmware.HistoricalBackupSource}},
 		"repository": stringSchema(),
 		"commit":     commit,
 	}, "source")
@@ -508,6 +519,7 @@ func addFirmwareSchemas(values schemaMap) {
 	properties["created_at"] = schemaMap{"type": "string", "format": "date-time"}
 	properties["validation"] = schemaMap{"type": "string", "enum": []string{"passed"}, "description": "Package structure, sizes, hashes and image bounds passed. This is not a publisher signature, physical hardware identification, or installation result."}
 	properties["provenance"] = schemaRef("FirmwareProvenance")
+	properties["backed_up"] = boolSchema()
 	values["FirmwarePackage"] = schemaObject(properties, append(required, "id", "package_bytes", "created_at", "validation", "provenance")...)
 	releaseProps := schemaMap{}
 	for k, v := range candidate {
@@ -534,6 +546,7 @@ func addFirmwareSchemas(values schemaMap) {
 		"install_supported": boolSchema(),
 		"retry_package_id":  hash,
 		"last_install":      schemaRef("FirmwareInstallReceipt"),
+		"last_backup":       schemaRef("FirmwareBackupReceipt"),
 		"reason":            stringSchema(),
 		"packages":          schemaArray(schemaRef("FirmwarePackage")),
 	}, "device_id", "model", "current_version", "install_supported", "reason", "packages")
@@ -708,6 +721,8 @@ func requestSchema(e endpoint) (schemaMap, bool) {
 		name = "FirmwareStockObservation"
 	case "/devices/{id}/firmware/restore-stock":
 		name = "FirmwareStockInput"
+	case "/devices/{id}/firmware/backup":
+		name = "FirmwareBackupInput"
 	case "/devices/{id}/firmware/install":
 		name = "FirmwareInstallInput"
 	case "/devices/{id}/firmware/hardware":
@@ -950,6 +965,8 @@ func successResponses(e endpoint) schemaMap {
 		schema = schemaRef("FirmwareStockReceipt")
 	case "/devices/{id}/firmware/restore-stock":
 		code, schema = "202", schemaRef("FirmwareStockReceipt")
+	case "/devices/{id}/firmware/backup":
+		schema = schemaRef("FirmwareBackupReceipt")
 	case "/devices/{id}/firmware/install":
 		code, schema = "202", schemaRef("FirmwareInstallReceipt")
 	case "/devices/{id}/firmware":
@@ -969,6 +986,9 @@ func successResponses(e endpoint) schemaMap {
 	case "/backup":
 		content = schemaMap{"application/zip": schemaMap{"schema": schemaMap{"type": "string", "format": "binary"}}}
 		description = "Data export ZIP. Credentials and master.key are excluded; this is not a full disaster-recovery backup."
+	case "/firmware/backups/{packageID}/download":
+		content = schemaMap{"application/zip": schemaMap{"schema": schemaMap{"type": "string", "format": "binary"}}}
+		description = "Verified ZIP saved by a firmware backup."
 	case "/firmware/packages/{packageID}/download":
 		content = schemaMap{"application/zip": schemaMap{"schema": schemaMap{"type": "string", "format": "binary"}}}
 		description = "Complete validated package ZIP. Cached bytes are checked against the saved archive hash before being served."

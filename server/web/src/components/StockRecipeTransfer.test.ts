@@ -140,6 +140,8 @@ it('requires a fresh Z preview and address confirmation after changing recipes, 
     return json({
       program_name: id === 'amber' ? 'Amber Program' : 'Pale Program',
       step_count: 2,
+      label_changes:
+        id === 'pale' ? [{ source: 'Single Step Infusion Mash', label: 'Mash', step: 1 }] : [],
       temperature_limits:
         id === 'pale' ? [{ step: 'Boil', requested_c: 96, maximum_c: 94.45 }] : [],
       program_hash: 'program-' + id,
@@ -152,6 +154,7 @@ it('requires a fresh Z preview and address confirmation after changing recipes, 
     screen.getByRole('checkbox', { name: /Z downstairs at http:\/\/192\.168\.20\.35 is idle/ })
   await preview()
   expect(((await replace()) as HTMLButtonElement).disabled).toBe(true)
+  expect(screen.getByText('Step 1 · “Single Step Infusion Mash” appears as “Mash”')).toBeTruthy()
   expect(screen.getByText(/Boil requests 204.8 °F. The Z limits it to 202 °F/)).toBeTruthy()
   expect(calls[0].body).toEqual({
     recipe_id: pale.id,
@@ -164,6 +167,7 @@ it('requires a fresh Z preview and address confirmation after changing recipes, 
   await preview()
   expect(((await replace()) as HTMLButtonElement).disabled).toBe(true)
   expect((confirmation() as HTMLInputElement).checked).toBe(false)
+  expect(screen.queryByRole('heading', { name: 'Labels on the Z' })).toBeNull()
   expect(screen.queryByRole('heading', { name: 'Kettle temperature' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Offer recipe to Brew class' })).toBeNull()
   await user.click(confirmation())
@@ -202,12 +206,14 @@ it('publishes a stock Z menu for its next sync, with reviewed revisions and no t
         name: recipes.find((recipe) => recipe.id === ref.recipe_id)!.name,
         step_count: 7,
         start_water_ml: 9600,
+        label_changes: [{ source: 'Single Step Infusion Mash', label: 'Mash', step: 3 }],
       })),
     })
   })
   expect(screen.queryByLabelText(/RFID tag/)).toBeNull()
   await user.click(screen.getByRole('button', { name: 'Preview recipe' }))
   await screen.findByRole('heading', { name: pale.name })
+  expect(screen.getByText('Step 3 · “Single Step Infusion Mash” appears as “Mash”')).toBeTruthy()
   expect(screen.getByText('Starting water: 9.6 L')).toBeTruthy()
   await user.click(screen.getByRole('checkbox', { name: amber.name }))
   expect(screen.queryByRole('button', { name: 'Publish to brewer menu' })).toBeNull()

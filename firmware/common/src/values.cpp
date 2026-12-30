@@ -42,12 +42,12 @@ bool recipe_valid(const Recipe& recipe, bool zero_minutes, bool z_program_maker,
        kit.selected_ibu < -1 || kit.selected_ibu>10))return false;
     bool allow_abv=false,allow_ibu=false;
     if (recipe.z_cloud_water_ml && (!z_cloud || recipe.z_program || recipe.z_cloud_water_ml > 16163)) return false;
-    if (recipe.z_program && (!z_program_maker || !valid_text(recipe.name, 21))) return false;
+    if (recipe.z_program && (!z_program_maker || !valid_text(recipe.name, PICOBREW_Z_PROGRAM_LABEL_BYTES + 1))) return false;
     for (unsigned i = 0; i < recipe.step_count; ++i) {
         const RecipeStep& s = recipe.steps[i];
         if (recipe.z_program) {
             const auto& z = s.z;
-            if (!valid_text(s.name, 21) || z.seconds > 86400 || (!z.has_time && z.seconds)) return false;
+            if (!valid_text(s.name, PICOBREW_Z_PROGRAM_LABEL_BYTES + 1) || z.seconds > 86400 || (!z.has_time && z.seconds)) return false;
             if (z.pause) {
                 if (s.location || z.target_c != 0 || z.null_target || z.drain_seconds) return false;
             } else if (s.location < 1 || s.location > 6 || !std::isfinite(z.target_c) ||
@@ -68,7 +68,7 @@ bool recipe_valid(const Recipe& recipe, bool zero_minutes, bool z_program_maker,
         if (s.target_f && s.target_f < 60 &&
             ((recipe.z_cloud_water_ml && s.location!=6 && (!i || recipe.steps[i-1].location!=6)) ||
              (kit.recipe_id && !s.pak.action && (!i || !recipe.steps[i-1].pak.action)))) return false;
-        if (!valid_text(s.name, sizeof(s.name)) || (!recipe.z_cloud_water_ml && s.location < 1) || s.location > 6 ||
+        if (!valid_text(s.name, 22) || (!recipe.z_cloud_water_ml && s.location < 1) || s.location > 6 ||
             (s.target_f && (s.target_f < ((recipe.z_cloud_water_ml || kit.recipe_id) ? 32 : 60) || s.target_f > 212)) ||
             s.minutes > 599 || (!s.minutes && !zero_minutes) || s.drain_minutes > 120) return false;
     }
@@ -127,7 +127,7 @@ bool parse_z_step(Json& json, RecipeStep& step) {
         std::int64_t value = 0;
         if (!json.key(key)) return false;
         if (!std::strcmp(key, "Name")) {
-            bit = Name; if (!json.string(step.name, 21)) return false;
+            bit = Name; if (!json.string(step.name, PICOBREW_Z_PROGRAM_LABEL_BYTES + 1)) return false;
         } else if (!std::strcmp(key, "StepType")) {
             bit = Type; if (!json.integer(1, 2, value)) return false;
             step.z.pause = value == 2;
@@ -220,7 +220,7 @@ bool parse_z_program(Json& json, Recipe& recipe) {
         char key[40]; unsigned bit = 0;
         if (!json.key(key)) return false;
         if (!std::strcmp(key, "Name")) {
-            bit = 1; if (!json.string(recipe.name, 21)) return false;
+            bit = 1; if (!json.string(recipe.name, PICOBREW_Z_PROGRAM_LABEL_BYTES + 1)) return false;
         } else if (!std::strcmp(key, "IsBeer")) {
             bit = 2; if (!json.boolean(recipe.is_beer)) return false;
         } else if (!std::strcmp(key, "UsePicoPakMode")) {
@@ -299,7 +299,7 @@ bool parse_recipe(Json& json, const char* id, Recipe& recipe, bool& create_only,
                     char name[40]; unsigned field = 0; std::int64_t number = 0;
                     if (!json.key(name)) return false;
                     if (!std::strcmp(name, "name")) {
-                        field = 1; if (!json.string(step.name, sizeof(step.name))) return false;
+                        field = 1; if (!json.string(step.name, 22)) return false;
                     } else if (!std::strcmp(name, "location")) {
                         field = 2; if (!json.integer(0, 6, number)) return false; step.location = number;
                     } else if (!std::strcmp(name, "target_f")) {

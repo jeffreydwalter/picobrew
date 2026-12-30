@@ -141,14 +141,15 @@ type stockZTemperatureLimit struct {
 }
 
 type stockZProgramReview struct {
-	ProgramName       string                   `json:"program_name"`
-	StepCount         int                      `json:"step_count"`
-	ProgramHash       string                   `json:"program_hash"`
-	BatchLiters       float64                  `json:"batch_liters,omitempty"`
-	Ingredients       []domain.Ingredient      `json:"ingredients,omitempty"`
-	HopSlotsByMinute  map[int]int              `json:"hop_slots_by_minute,omitempty"`
-	TemperatureLimits []stockZTemperatureLimit `json:"temperature_limits,omitempty"`
-	ReviewHash        string                   `json:"review_hash,omitempty"`
+	ProgramName       string                     `json:"program_name"`
+	StepCount         int                        `json:"step_count"`
+	ProgramHash       string                     `json:"program_hash"`
+	BatchLiters       float64                    `json:"batch_liters,omitempty"`
+	Ingredients       []domain.Ingredient        `json:"ingredients,omitempty"`
+	HopSlotsByMinute  map[int]int                `json:"hop_slots_by_minute,omitempty"`
+	TemperatureLimits []stockZTemperatureLimit   `json:"temperature_limits,omitempty"`
+	LabelChanges      []recipe.StockZLabelChange `json:"label_changes,omitempty"`
+	ReviewHash        string                     `json:"review_hash,omitempty"`
 	program           []byte
 }
 
@@ -161,7 +162,7 @@ func (s *Server) reviewStockZProgram(saved domain.Recipe) (stockZProgramReview, 
 	if err != nil {
 		return stockZProgramReview{}, err
 	}
-	wire, err := recipe.EncodeStockZPlan(plan)
+	wire, changes, err := recipe.EncodeStockZPlan(plan)
 	if err != nil {
 		return stockZProgramReview{}, err
 	}
@@ -169,7 +170,7 @@ func (s *Server) reviewStockZProgram(saved domain.Recipe) (stockZProgramReview, 
 	if err := json.Unmarshal(wire, &program); err != nil {
 		return stockZProgramReview{}, err
 	}
-	review := stockZProgramReview{ProgramName: program.Name, StepCount: len(program.Steps), ProgramHash: fmt.Sprintf("%x", sha256.Sum256(wire)), program: wire}
+	review := stockZProgramReview{ProgramName: program.Name, StepCount: len(program.Steps), ProgramHash: fmt.Sprintf("%x", sha256.Sum256(wire)), program: wire, LabelChanges: changes}
 	// The stock local compiler caps the kettle route at 94.45 °C before
 	// applying its own boiling-point correction. Ingredient translation uses
 	// whole °F, so its 202 °F kettle target already sits at that limit.

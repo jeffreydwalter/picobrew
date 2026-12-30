@@ -643,12 +643,46 @@ func TestVersionCheckUsesMetadataAndStagesOnlySelectedArchive(t *testing.T) {
 
 type resumeFirmwareAdapter struct {
 	*pairingAdapter
-	stages chan string
+	stages  chan string
+	running firmware.RunningImage
+	observe func(firmware.UpdatePayload)
 }
 
-func (a *resumeFirmwareAdapter) InstallFirmware(_ context.Context, _ string, _ firmware.UpdatePayload, stage string, _ func(string) error) error {
+func (a *resumeFirmwareAdapter) RunningFirmware(context.Context, string, string, string) (firmware.RunningImage, error) {
+	return a.running, nil
+}
+
+func (a *resumeFirmwareAdapter) InstallFirmware(_ context.Context, _ string, p firmware.UpdatePayload, stage string, _ func(string) error) error {
+	if a.observe != nil {
+		a.observe(p)
+	}
 	a.stages <- stage
 	return nil
+}
+
+func ccTestRunningFirmware(t *testing.T, uid, model, display, version, build string) (firmware.RunningImage, []byte) {
+	t.Helper()
+	current := firmwaretest.Files(model)
+	if model == "pico-c" {
+		current = firmwaretest.COTAFiles(display)
+	}
+	image := current[model+"-standalone.bin"]
+	copy(image[128:], version+" "+build)
+	firmwaretest.ChangeReport(current, func(report map[string]any) {
+		report["firmware_version"] = version
+		report["hub_ota_protocol"] = 1
+		report["binary_sha256"] = firmware.Digest(image)
+	})
+	archive := firmwaretest.Archive(current)
+	payload, err := firmware.ReadUpdatePayload(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	running := firmware.RunningImage{UID: uid, Model: model, DisplayVariant: display, Version: version, Size: len(image), SHA256: firmware.Digest(image)}
+	for i, asset := range payload.Files[1:] {
+		running.WebSHA256[i] = firmware.Digest(asset)
+	}
+	return running, archive
 }
 
 func TestInstallUsesTheConnectedBrewersVersion(t *testing.T) {
@@ -684,10 +718,34 @@ func TestInstallUsesTheConnectedBrewersVersion(t *testing.T) {
 	if _, err := s.db.Get("firmware-install", registered.ID, &receipt); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("unexpected install receipt: %+v, %v", receipt, err)
 	}
-	// Deliberate downgrades still work, even when the cached view matches the package.
+	// Deliberate downgrades still work, even when the cached view matches the
+	// target. First the Hub must be able to preserve the actual outgoing image.
 	a.caps.FirmwareVersion = "2.0.0"
+	img, archive := ccTestRunningFirmware(t, a.status.DeviceUID, a.caps.Model, a.caps.DisplayVariant, a.caps.FirmwareVersion, "fixture")
+	a.running = img
+	s.firmwareGitHub.HTTP = &http.Client{Transport: firmwareTransport(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("firmware repository offline")
+	})}
+	if code, body := install(); code == 202 || len(a.stages) != 0 {
+		t.Fatalf("downgrade without an outgoing backup: %d %s", code, body)
+	}
+	if _, err := s.db.Get("firmware-install", registered.ID, &receipt); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("failed backup replaced install receipt: %+v, %v", receipt, err)
+	}
+	if status, data := uploadFirmware(t, c, h.URL, csrf, archive, nil); status != 201 {
+		t.Fatalf("stage current version: %d %s", status, data)
+	}
 	if code, body := install(); code != 202 {
 		t.Fatalf("downgrade: %d %s", code, body)
+	}
+	select {
+	case <-a.stages:
+	case <-time.After(time.Second):
+		t.Fatal("verified downgrade did not reach the adapter")
+	}
+	code, backup := request(t, c, "GET", h.URL+"/api/v1/firmware/backups/"+firmware.Digest(archive)+"/download", "", nil, nil)
+	if code != 200 || !bytes.Equal(archive, backup) {
+		t.Fatalf("outgoing firmware backup was not retrievable after downgrade: %d", code)
 	}
 }
 
@@ -837,6 +895,13 @@ func testInterruptedFirmwareRetry(t *testing.T, stage string) {
 			t.Fatal(err)
 		}
 		checkRetry(true)
+		// A legacy receipt had no attached backup. While its old application
+		// is still reachable the Hub must preserve it before resuming.
+		running, archive := ccTestRunningFirmware(t, uid, caps.Model, caps.DisplayVariant, caps.FirmwareVersion, "fixture")
+		a.running = running
+		if code, body := uploadFirmware(t, c, h.URL, csrf, archive, nil); code != 201 {
+			t.Fatalf("stage outgoing firmware: %d %s", code, body)
+		}
 		if code := install(original); code != 202 {
 			t.Fatalf("online same-package retry: %d", code)
 		}
@@ -936,6 +1001,11 @@ func TestPicoCInstallationRequiresIndependentlyVerifiedController(t *testing.T) 
 	install("ssd1325", 409)
 	verify("ssd1325")
 	install("ssd1309", 409)
+	running, outgoing := ccTestRunningFirmware(t, uid, model, a.caps.DisplayVariant, a.caps.FirmwareVersion, "fixture")
+	a.running = running
+	if code, body := uploadFirmware(t, c, h.URL, csrf, outgoing, nil); code != 201 {
+		t.Fatalf("stage outgoing C application: %d %s", code, body)
+	}
 	install("ssd1325", 202)
 	select {
 	case <-a.stages:

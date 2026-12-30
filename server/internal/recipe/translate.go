@@ -55,8 +55,19 @@ func applyProgramBlocker(plan *domain.Adapted) {
 // Translate derives a model version from the canonical recipe. Native programs
 // keep their original encoding and follow the existing compatibility rules.
 func Translate(r domain.Recipe, p domain.Profile, liters float64) (domain.Adapted, error) {
+	return TranslateForDevice(r, p, liters, domain.Capabilities{})
+}
+
+// TranslateForDevice preserves long step names when the connected Z advertises
+// an extended Program Maker record. Planning without a device uses legacy limits.
+func TranslateForDevice(r domain.Recipe, p domain.Profile, liters float64, caps domain.Capabilities) (domain.Adapted, error) {
+	if p.ID != "z" {
+		caps = domain.Capabilities{}
+	}
 	if IsNative(r) || len(r.Ingredients) == 0 {
-		return Adapt(r, p, liters)
+		plan, err := adapt(r, p, liters, false, caps)
+		applyProgramBlocker(&plan)
+		return plan, err
 	}
 
 	if err := Validate(r); err != nil {
@@ -94,7 +105,7 @@ func Translate(r domain.Recipe, p domain.Profile, liters float64) (domain.Adapte
 	if issue == "" {
 		issue = checkRoutedIngredients(staged, slots)
 	}
-	plan, err := adapt(staged, p, liters, true)
+	plan, err := adapt(staged, p, liters, true, caps)
 	if err != nil {
 		return plan, err
 	}

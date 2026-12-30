@@ -209,6 +209,15 @@ func closeHandles(handles []windows.Handle) {
 }
 
 func EnsureDir(path string) error {
+	return privateDir(path, true)
+}
+
+// CheckDir verifies an existing private directory without creating it.
+func CheckDir(path string) error {
+	return privateDir(path, false)
+}
+
+func privateDir(path string, create bool) error {
 	path, err := fullPath(path)
 	if err != nil {
 		return err
@@ -217,7 +226,7 @@ func EnsureDir(path string) error {
 	if err != nil {
 		return err
 	}
-	handles, err := directoryHandles(path, user, true, true)
+	handles, err := directoryHandles(path, user, create, true)
 	closeHandles(handles)
 	return err
 }

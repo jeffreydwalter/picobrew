@@ -2,6 +2,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <picobrew/recipe_limits.hpp>
 
 namespace picobrew { namespace standalone {
 
@@ -145,7 +146,7 @@ struct PicoPakOptions {
     std::int8_t abv = -1, ibu = -1, selected_abv = -1, selected_ibu = -1;
 };
 struct RecipeStep {
-    char name[22] = {};
+    char name[PICOBREW_Z_PROGRAM_LABEL_BYTES > 21 ? PICOBREW_Z_PROGRAM_LABEL_BYTES + 1 : 22] = {};
     std::uint8_t location = 0, target_f = 0;
     std::uint16_t minutes = 0, drain_minutes = 0;
     ZProgramStep z;

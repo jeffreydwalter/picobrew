@@ -45,6 +45,7 @@ type stockZSyncReview struct {
 	HopSlotsByMinute  map[int]int                          `json:"hop_slots_by_minute,omitempty"`
 	Steps             []domain.MachineStep                 `json:"steps"`
 	TemperatureLimits []recipe.StockZCloudTemperatureLimit `json:"temperature_limits,omitempty"`
+	LabelChanges      []recipe.StockZLabelChange           `json:"label_changes,omitempty"`
 }
 
 type stockZSyncItem struct {
@@ -348,7 +349,7 @@ func (s *Server) stockZSyncRecipes(w http.ResponseWriter, r *http.Request) {
 				StepCount: compiled.StepCount, StartWaterML: compiled.StartWaterML,
 				BatchLiters: compiled.BatchLiters, Ingredients: compiled.Ingredients,
 				HopSlotsByMinute: compiled.HopSlotsByMinute, Steps: compiled.Steps,
-				TemperatureLimits: compiled.TemperatureLimits,
+				TemperatureLimits: compiled.TemperatureLimits, LabelChanges: compiled.LabelChanges,
 			},
 			Program: compiled.Program,
 		}

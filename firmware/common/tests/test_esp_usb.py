@@ -132,11 +132,14 @@ class USBTest(unittest.TestCase):
                     self.assertEqual(chip.contents[0x1000:0x8000], before[0x1000:0x8000])
                 # Restore even when neither application's boot metadata is readable.
                 chip.contents[:0x10000] = bytes(0x10000)
+                outgoing = bytes(chip.contents)
                 self.run_action("restore", model, chip, ["RESTORE", chip.identity.mac])
                 self.assertEqual(chip.contents, before)
                 path = usb.backup_path(self.data, chip.identity)
                 usb.private_files.assert_private(path)
                 self.assertEqual(usb.load_original(path, chip.identity, model), before)
+                saved, _ = usb.read_capture(path.with_name("current-" + usb.sha(outgoing) + ".zip"), chip.identity)
+                self.assertEqual(saved, outgoing)
 
     def test_usb_pairing_key_uses_verified_filesystem_and_retry_preserves_machine(self):
         import secrets
@@ -309,7 +312,17 @@ class USBTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "pairing"):
             usb.operation("install", "picostill", chip, self.data, api_key=secrets.token_hex(32))
         self.assertEqual(len(chip.writes), writes)
+        original_path = usb.backup_path(self.data, chip.identity)
+        capture = original_path.with_name("before-repartition-" + usb.sha(used) + ".bin")
+        with usb.private_files.new_private_file(capture) as broken:
+            broken.write(b"truncated")
+        with self.assertRaisesRegex(ValueError, "capture failed readback"):
+            usb.operation("install", "picostill", chip, self.data, api_key=key,
+                          ask=lambda _: self.fail("write requested with an invalid backup"))
+        self.assertEqual(len(chip.writes), writes)
+        capture.unlink()
         usb.operation("install", "picostill", chip, self.data, ask=lambda _: chip.identity.mac, api_key=key)
+        self.assertEqual(usb.private_files.read_regular(capture, len(used), private=True), used)
         self.assertEqual(usb.esp_stock_partitions.selected_app_slice(chip.contents).start, 0x100000)
         writes = len(chip.writes)
         usb.operation("install", "picostill", chip, self.data, ask=lambda _: self.fail("retried migration wrote"), api_key=key)
@@ -317,6 +330,33 @@ class USBTest(unittest.TestCase):
         self.assertEqual(chip.contents[0x200000:], used[0x200000:])
         self.assertEqual(chip.contents[0x9000:0xe000], used[0x9000:0xe000])
         self.assertEqual(usb.load_original(usb.backup_path(self.data, chip.identity), chip.identity, "picostill"), stock)
+
+    def test_picoferm_single_bank_migration_archives_live_source_before_write(self):
+        chip = device("picoferm")
+        stock = bytes(chip.contents)
+        self.run_action("backup", "picoferm", chip)
+        path = usb.backup_path(self.data, chip.identity)
+        key = hashlib.sha256(b"PicoFerm pairing fixture").hexdigest()
+        _, wanted = usb.install_target(stock, "picoferm", api_key=key)
+        _, parts = usb.picoferm_ab_reference()
+        # A single-bank application with a checked digest, paired filesystem and
+        # newer live calibration. The release package supplies the fixture image.
+        image = parts["bank-0.bin"]
+        chip.contents[:len(image)] = image
+        chip.contents[usb.usb_ab.FS] = wanted[usb.usb_ab.FS]
+        chip.contents[-3:] = b"cal"
+        before = bytes(chip.contents)
+        capture = path.with_name("before-repartition-" + usb.sha(before) + ".bin")
+        known = [{"binary_bytes": len(image), "binary_sha256": usb.sha(image)}]
+
+        def confirm(_):
+            self.assertEqual(usb.private_files.read_regular(capture, len(before), private=True), before)
+            return chip.identity.mac
+
+        with patch.object(usb, "legacy_applications", return_value=known):
+            usb.operation("install", "picoferm", chip, self.data, ask=confirm, api_key=key)
+        self.assertTrue(chip.writes)
+        self.assertEqual(usb.load_original(path, chip.identity, "picoferm"), stock)
 
     def test_z_usb_migration_preserves_storage_and_original(self):
         import secrets
@@ -353,7 +393,7 @@ class USBTest(unittest.TestCase):
                          esp_provisioning._read_migration_image(chip.contents[0x291000:])["files"])
         usb.operation("install","z-series",chip,self.data,ask=lambda _:self.fail("retry wrote"),api_key=key)
 
-    def test_picostill_refuses_mixed_stock_and_custom_slots(self):
+    def test_picostill_mixed_slots_can_only_be_saved_as_current_flash(self):
         chip = device("picostill")
         table = chip.contents[0x8000:0x8080]
         struct.pack_into("<I", table, 2*32 + 8, usb.MIB)
@@ -362,8 +402,52 @@ class USBTest(unittest.TestCase):
         _, components = usb.reference("picostill")
         custom = components["application.bin"]
         chip.contents[0x110000:0x110000 + len(custom)] = custom
+        self.run_action("backup", "picostill", chip)
+        path = usb.backup_path(self.data, chip.identity)
+        self.assertFalse(path.exists())
+        saved, metadata = usb.read_capture(next(path.parent.glob("current-*.zip")), chip.identity)
+        self.assertEqual(saved, chip.contents)
+        self.assertEqual(metadata["capture_kind"], "current-flash")
         with self.assertRaises(ValueError):
-            self.run_action("backup", "picostill", chip)
+            self.run_action("install", "picostill", chip)
+        with self.assertRaisesRegex(ValueError, "no private full-flash original"):
+            self.run_action("restore", "picostill", chip)
+        self.assertEqual(chip.writes, [])
+
+    def test_explicit_backup_of_converted_machine_on_a_new_hub(self):
+        for model in ("picoferm", "picostill", "z-series"):
+            with self.subTest(model=model):
+                chip = device(model)
+                # The second Hub has never seen this machine or its original.
+                usb.operation("install", model, chip, self.data / model / "first",
+                              ask=lambda _: chip.identity.mac)
+                new = self.data / model / "new"
+                before = bytes(chip.contents)
+                writes, reads = len(chip.writes), chip.reads
+                usb.operation("backup", model, chip, new, ask=lambda _: self.fail("write requested"))
+                self.assertEqual(chip.reads, reads + 2)
+                path = usb.backup_path(new, chip.identity)
+                self.assertFalse(path.exists())
+                destination = path.with_name("current-" + usb.sha(before) + ".zip")
+                usb.private_files.assert_private(destination)
+                saved, metadata = usb.read_capture(destination, chip.identity)
+                self.assertEqual(saved, before)
+                self.assertEqual(metadata, {"capture_kind": "current-flash", "schema_version": 1,
+                    "hardware": usb.asdict(chip.identity), "flash_sha256": usb.sha(before)})
+                usb.operation("backup", model, chip, new)
+                self.assertEqual(list(path.parent.glob("*.zip")), [destination])
+                with self.assertRaises(ValueError):
+                    usb.load_original(destination, chip.identity, model)
+                self.assertEqual(len(chip.writes), writes)
+
+    def test_explicit_backup_rejects_unstable_reads_or_device_changes(self):
+        chip = device("picoferm")
+        chip.contents[0] = 0
+        before = bytes(chip.contents)
+        with patch.object(chip, "read", side_effect=[before, b""]), self.assertRaisesRegex(ValueError, "disagree"):
+            self.run_action("backup", "picoferm", chip)
+        with patch.object(chip, "verify_identity", side_effect=ValueError("changed")), self.assertRaisesRegex(ValueError, "changed"):
+            self.run_action("backup", "picoferm", chip)
         self.assertFalse(list(self.data.rglob("*.zip")))
         self.assertEqual(chip.writes, [])
 

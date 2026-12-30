@@ -83,6 +83,116 @@ afterEach(() => {
 })
 
 describe('Hub firmware packages', () => {
+  it.each(['pico-s', 'pico-pro', 'pico-c', 'z-series', 'picostill', 'picoferm'])(
+    'backs up the running %s independently of the firmware picker',
+    async (model) => {
+      const path = '/devices/brewer/firmware'
+      fetchMock.mockImplementation(async (url, options) => {
+        if (String(url).endsWith(path))
+          return json({
+            model,
+            device_uid: 'paired',
+            current_version: '1.0.0',
+            install_supported: true,
+            packages: [],
+          })
+        if (String(url).endsWith(path + '/backup'))
+          return json({
+            model,
+            device_uid: 'paired',
+            version: '1.0.0',
+            saved_at: '2026-12-30T12:00:00Z',
+            package_id: uploaded.id,
+            binary_sha256: candidate.binary_sha256,
+          })
+        return response(url, options)
+      })
+      show(createElement(MachineFirmwareDialog, { deviceID: 'brewer', onClose: close }))
+      const button = await screen.findByRole('button', { name: 'Back up firmware' })
+      const user = userEvent.setup()
+      await user.click(screen.getByRole('button', { name: 'Check for Updates' }))
+      expect(calls(path + '/backup', 'POST')).toHaveLength(0)
+      await user.click(button)
+      const link = await screen.findByRole('link', { name: 'Download backup' })
+      expect(link.getAttribute('href')).toBe(
+        '/api/v1/firmware/backups/' + uploaded.id + '/download'
+      )
+      expect(calls(path + '/backup', 'POST')).toHaveLength(1)
+      expect(JSON.parse(String(calls(path + '/backup', 'POST')[0][1]?.body))).toEqual({
+        device_uid: 'paired',
+      })
+      expect(calls(path + '/install', 'POST')).toHaveLength(0)
+      expect(calls('/stage', 'POST')).toHaveLength(0)
+      expect(screen.getByText(/Last backup: 1.0.0/)).toBeTruthy()
+    }
+  )
+  it.each(['pico-s', 'zymatic'])(
+    'opens an explicit USB-only %s backup without starting a USB job',
+    async (model) => {
+      const path = '/devices/brewer/firmware'
+      fetchMock.mockImplementation(async (url, options) => {
+        if (String(url).endsWith(path))
+          return json({
+            model,
+            device_uid: 'paired',
+            current_version: '1.0.0',
+            packages: [],
+            install_supported: model === 'pico-s',
+            stock_restore_guide: true,
+            usb_restore_target: { model, device_uid: 'paired' },
+          })
+        if (String(url).endsWith(path + '/backup'))
+          return json(
+            {
+              error: { message: 'The running image could not be matched.' },
+            },
+            409
+          )
+        if (String(url).endsWith('/usb/devices'))
+          return json({
+            available: true,
+            devices: [{ port: 'usb-port', label: 'USB', models: [model] }],
+          })
+        if (String(url).endsWith('/usb/jobs'))
+          return json(
+            {
+              id: 'job',
+              state: 'complete',
+              model,
+              device_id: 'brewer',
+              action: 'backup',
+              message: 'Backup saved.',
+            },
+            202
+          )
+        return response(url, options)
+      })
+      show(createElement(MachineFirmwareDialog, { deviceID: 'brewer', onClose: close }))
+      const user = userEvent.setup()
+      if (model === 'pico-s') {
+        await user.click(await screen.findByRole('button', { name: 'Back up firmware' }))
+        expect(await screen.findByText('The running image could not be matched.')).toBeTruthy()
+        expect(screen.queryByRole('link', { name: 'Download backup' })).toBeNull()
+      }
+      await user.click(await screen.findByRole('button', { name: 'Back up and install via USB' }))
+      await screen.findByRole('button', { name: 'Install standalone firmware' })
+      expect(calls('/usb/jobs', 'POST')).toHaveLength(0)
+      await user.click(screen.getByRole('button', { name: 'Back to machine firmware' }))
+      await user.click(await screen.findByRole('button', { name: 'Back up firmware via USB' }))
+      const backup = await screen.findByRole('button', { name: 'Back up firmware' })
+      expect(calls('/usb/jobs', 'POST')).toHaveLength(0)
+      expect(screen.queryByRole('button', { name: 'Install standalone firmware' })).toBeNull()
+      await user.click(backup)
+      await screen.findByText('Backup saved.')
+      expect(JSON.parse(String(calls('/usb/jobs', 'POST')[0][1]?.body))).toEqual({
+        port: 'usb-port',
+        model,
+        action: 'backup',
+        device_id: 'brewer',
+      })
+      expect(calls(path + '/install', 'POST')).toHaveLength(0)
+    }
+  )
   it('keeps only source controls in settings', async () => {
     show()
     await screen.findByDisplayValue(defaultRepository)
@@ -176,10 +286,11 @@ describe('Hub firmware packages', () => {
     expect(calls(path + '/install', 'POST')).toHaveLength(0)
     await user.click(screen.getByRole('button', { name: 'Check for Updates' }))
     expect(calls('/firmware/updates', 'POST')).toHaveLength(1)
+    expect(calls(path + '/backup', 'POST')).toHaveLength(0)
     const stage = '/firmware/releases/' + uploaded.id + '/stage'
     expect(calls(stage, 'POST')).toHaveLength(0)
     await user.selectOptions(versions, release.archive_sha256)
-    await user.click(screen.getByRole('button', { name: 'Install' }))
+    await user.click(screen.getByRole('button', { name: 'Back up and install' }))
     await waitFor(() => expect(calls(path + '/install', 'POST')).toHaveLength(1))
     expect(calls(stage, 'POST')).toHaveLength(1)
     expect(JSON.parse(String(calls(path + '/install', 'POST')[0][1]?.body))).toEqual({
@@ -192,7 +303,7 @@ describe('Hub firmware packages', () => {
         .disabled
     ).toBe(true)
     await user.selectOptions(versions, downgrade.id)
-    await user.click(screen.getByRole('button', { name: 'Install' }))
+    await user.click(screen.getByRole('button', { name: 'Back up and install' }))
     await waitFor(() => expect(calls(path + '/install', 'POST')).toHaveLength(2))
     expect(calls('/stage', 'POST')).toHaveLength(1)
     expect(JSON.parse(String(calls(path + '/install', 'POST')[1][1]?.body)).package_id).toBe(
@@ -247,9 +358,9 @@ describe('Hub firmware packages', () => {
           '1.2.7',
         ])
       )
-      expect((screen.getByRole('button', { name: 'Install' }) as HTMLButtonElement).disabled).toBe(
-        false
-      )
+      expect(
+        (screen.getByRole('button', { name: 'Back up and install' }) as HTMLButtonElement).disabled
+      ).toBe(false)
     }
   )
   it('blocks every archive for the running version, including a different local upload', async () => {
@@ -273,8 +384,8 @@ describe('Hub firmware packages', () => {
     const select = (await screen.findByLabelText('Firmware version')) as HTMLSelectElement
     const options = await screen.findAllByRole('option', { name: /1\.0\.0 · Current version/ })
     expect(options.map((option) => option.textContent)).toEqual([
-      '1.0.0 · Current version · Release catalog (dddddddddddd)',
       '1.0.0 · Current version · Local upload (cccccccccccc)',
+      '1.0.0 · Current version · Release catalog (dddddddddddd)',
     ])
     for (const option of options) {
       await user.selectOptions(select, option)
@@ -303,7 +414,60 @@ describe('Hub firmware packages', () => {
     show(createElement(MachineFirmwareDialog, { deviceID: 'pico-s', onClose: close }))
     const select = (await screen.findByLabelText('Firmware version')) as HTMLSelectElement
     expect(select.value).toBe(newer.id)
-    expect(screen.getByRole('button', { name: 'Install' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Back up and install' })).toBeTruthy()
+  })
+
+  it('downloads and installs a retained backup without staging its matching remote release', async () => {
+    const path = '/devices/brewer/firmware'
+    const backup = { ...uploaded, hub_ota_protocol: 1, backed_up: true }
+    const catalog = {
+      ...candidate,
+      hub_ota_protocol: 1,
+      kind: 'standalone',
+      archive_sha256: backup.id,
+    }
+    const otherBuild = { ...catalog, archive_sha256: 'a'.repeat(64) }
+    vi.stubGlobal(
+      'URL',
+      class extends URL {
+        static createObjectURL() {
+          return 'blob:backup-test'
+        }
+        static revokeObjectURL() {}
+      }
+    )
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    fetchMock.mockImplementation(async (url, opts) => {
+      if (String(url).endsWith(path))
+        return json({
+          model: 'pico-s',
+          device_uid: 'paired',
+          current_version: '1.2.0',
+          install_supported: true,
+          packages: [backup],
+        })
+      if (String(url).endsWith('/firmware/updates'))
+        return json({ releases: [catalog, otherBuild] })
+      if (String(url).endsWith('/firmware/backups/' + backup.id + '/download'))
+        return new Response('archive')
+      if (String(url).endsWith(path + '/install')) return json({ state: 'running' }, 202)
+      return response(url, opts)
+    })
+    show(createElement(MachineFirmwareDialog, { deviceID: 'brewer', onClose: close }))
+    const picker = await screen.findByLabelText('Firmware version')
+    const user = userEvent.setup()
+    await user.selectOptions(
+      picker,
+      await screen.findByRole('option', { name: '1.1.0 · Firmware backup (cccccccccccc)' })
+    )
+    await user.click(screen.getByRole('button', { name: 'Download' }))
+    expect(calls('/firmware/backups/' + backup.id + '/download')).toHaveLength(1)
+    await user.click(screen.getByRole('button', { name: 'Back up and install' }))
+    await waitFor(() => expect(calls(path + '/install', 'POST')).toHaveLength(1))
+    expect(JSON.parse(String(calls(path + '/install', 'POST')[0][1]?.body)).package_id).toBe(
+      backup.id
+    )
+    expect(calls('/stage', 'POST')).toHaveLength(0)
   })
 
   it('allows finishing a pinned interrupted update even when the trial app reports the target version', async () => {
@@ -337,7 +501,7 @@ describe('Hub firmware packages', () => {
     const versions = await screen.findByLabelText('Firmware version')
     expect((versions as HTMLSelectElement).value).toBe(uploaded.id)
     await user.selectOptions(versions, '9.9.0')
-    expect(screen.queryByRole('button', { name: 'Install' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Back up and install' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Resume update' })).toBeNull()
     await user.selectOptions(versions, uploaded.id)
     await user.click(await screen.findByRole('button', { name: 'Resume update' }))
@@ -386,7 +550,7 @@ describe('Hub firmware packages', () => {
       })
       show(createElement(MachineFirmwareDialog, { deviceID: 'c', onClose: close }))
       const select = await screen.findByLabelText('Verified display controller')
-      expect(screen.queryByRole('button', { name: /^Install$/ })).toBeNull()
+      expect(screen.queryByRole('button', { name: /^Back up and install$/ })).toBeNull()
       expect((select as HTMLSelectElement).value).toBe('')
       const save = screen.getByRole('button', { name: 'Save verified controller' })
       expect((save as HTMLButtonElement).disabled).toBe(true)
@@ -411,9 +575,10 @@ describe('Hub firmware packages', () => {
       ).toHaveLength(0)
       if (ota)
         expect(
-          (screen.getByRole('button', { name: /^Install$/ }) as HTMLButtonElement).disabled
+          (screen.getByRole('button', { name: /^Back up and install$/ }) as HTMLButtonElement)
+            .disabled
         ).toBe(false)
-      else expect(screen.queryByRole('button', { name: /^Install$/ })).toBeNull()
+      else expect(screen.queryByRole('button', { name: /^Back up and install$/ })).toBeNull()
     }
   )
   it('keeps another brewer’s USB prompt outside a machine-scoped restoration', async () => {

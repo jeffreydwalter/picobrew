@@ -6,6 +6,7 @@ import { api, errorMessage } from '../lib/api'
 import { temperature } from '../lib/utils'
 import { TransferLoadingSheet } from './RecipeLoadingSheet'
 import { StockZTemperatureLimits, type StockZTemperatureLimit } from './StockZTemperatureLimits'
+import { StockZDialLabels, type StockZLabelChange } from './StockZDialLabels'
 import type { Ingredient } from '../types'
 import { Button, ErrorBanner, Field, Modal } from './ui'
 
@@ -34,6 +35,7 @@ type Invite = {
   recipe_id?: string
   recipe_revision?: number
   stock_z_review?: {
+    label_changes?: StockZLabelChange[]
     temperature_limits?: StockZTemperatureLimit[]
     batch_liters?: number
     ingredients?: Ingredient[]
@@ -393,6 +395,7 @@ export function BrewInvitations({ devices, deviceID }: { devices: Device[]; devi
             {replacement.recipe_name} will become the working program on this Z. Review and start it
             at the dial.
           </p>
+          <StockZDialLabels changes={replacement.stock_z_review?.label_changes} />
           <StockZTemperatureLimits limits={replacement.stock_z_review?.temperature_limits} />
           {replacement.stock_z_review && (
             <TransferLoadingSheet

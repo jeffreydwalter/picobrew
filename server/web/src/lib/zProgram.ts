@@ -1,5 +1,20 @@
-import type { Recipe, ZProgram, ZProgramStep } from '../types'
+import type { Capabilities, Recipe, ZProgram, ZProgramStep } from '../types'
 import { newRecipe } from './utils'
+
+export const stockZLabelBytes = 20
+export const extendedZLabelBytes = 31
+
+export function zProgramLabelLimit(caps?: Capabilities | null) {
+  const bytes = caps?.z_program_label_bytes
+  if (
+    caps?.model !== 'z-series' ||
+    !caps.z_program_maker ||
+    typeof bytes !== 'number' ||
+    !Number.isInteger(bytes)
+  )
+    return stockZLabelBytes
+  return Math.min(extendedZLabelBytes, Math.max(stockZLabelBytes, bytes))
+}
 
 export function activeZStep(
   name = 'Mash',

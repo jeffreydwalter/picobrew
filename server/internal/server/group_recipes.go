@@ -119,7 +119,7 @@ func (s *Server) groupTargetRecipe(ctx context.Context, d *runtimeDevice, v doma
 		if !ok {
 			return "", 0, errors.New("The target machine has no equipment profile")
 		}
-		plan, err := recipe.Translate(saved, profile, 0)
+		plan, err := recipe.TranslateForDevice(saved, profile, 0, *v.Capabilities)
 		if err != nil || !plan.CanDeploy || plan.MachineRecipe == nil {
 			return "", 0, errors.New("This recipe has no valid program for the target brewer")
 		}

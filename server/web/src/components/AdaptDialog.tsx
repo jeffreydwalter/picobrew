@@ -8,6 +8,7 @@ import { api, APIError, errorMessage } from '../lib/api'
 import { isNative, routeLabel } from '../lib/programs'
 import { formatNumber, formatTemperature, formatVolume } from '../lib/recipeDisplay'
 import { beerStats } from '../lib/beerCrafter'
+import { zProgramLabelLimit } from '../lib/zProgram'
 import type { Adapted, MachineRecipe, Recipe } from '../types'
 import { Badge, Button, ErrorBanner, Field, Modal } from './ui'
 
@@ -51,9 +52,14 @@ export function AdaptDialog({
   const requestID = useRef(0)
   const previewController = useRef<AbortController | null>(null)
   const needsReady = target?.status?.busy || target?.status?.stopped || !target?.status?.ready
+  const standaloneZ =
+    target?.online && target.adapter === 'pico-standalone' && target.model === 'z-series'
+      ? target
+      : undefined
   const inputKey = JSON.stringify({
     recipe: [recipe.id, recipe.revision, recipe.kind],
     deviceID,
+    zProgramLabels: standaloneZ && zProgramLabelLimit(standaloneZ.capabilities),
     profile,
     machineReady: !!target?.online && !needsReady,
   })
@@ -101,7 +107,7 @@ export function AdaptDialog({
     try {
       const result = await api<Adapted>(`/recipes/${recipe.id}/adapt`, {
         method: 'POST',
-        body: { profile_id: profileID, batch_liters: 0 },
+        body: { profile_id: profileID, batch_liters: 0, device_id: standaloneZ?.id },
         signal: controller.signal,
       })
       if (id !== requestID.current || controller.signal.aborted) return

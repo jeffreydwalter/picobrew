@@ -173,7 +173,7 @@ func TestPendingStockRestoreReleasedOnlyByFreshStableCustomBoot(t *testing.T) {
 
 type stockAdapterStub struct{ *resumeFirmwareAdapter }
 
-func (a *stockAdapterStub) RestoreStock(context.Context, string, string, stockfirmware.RestoreImages, string, func(string) error) error {
+func (a *stockAdapterStub) RestoreStock(context.Context, string, string, stockfirmware.RestoreImages, string, *firmware.BackupReceipt, func(string) error) error {
 	return errors.New("unexpected restore dispatch")
 }
 
