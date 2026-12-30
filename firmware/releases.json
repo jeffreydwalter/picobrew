@@ -53,10 +53,10 @@
       "model_family": "z-series",
       "firmware_version": "1.0.0",
       "kind": "reference",
-      "source_commit": "e2512df0107a5f46339d56c6a66303630a44aa31",
-      "archive_sha256": "9feac9d7b5212a129a2dfc84caba5324f412a947e40901bda2bc4683055d4ccc",
-      "binary_sha256": "7c4c5f6c27615c01429bf54d9d087a1e7278dcbecdb7f5a9b5a8024ff7b53f1d",
-      "binary_bytes": 1703536,
+      "source_commit": "97f059f2cb23425a377e31c50bce664cf3be536c",
+      "archive_sha256": "976eb4f1cb8653481444248fd356e1534c49a489953386d007d70d1dac08ac9d",
+      "binary_sha256": "dbdc4d6ea7a907f07e6f6c996ee60f66ac5487d7358cb03114c6f35d939feb58",
+      "binary_bytes": 1704976,
       "ota_protocol": "esp32-factory-v1"
     },
     {
@@ -64,10 +64,10 @@
       "model_family": "picostill",
       "firmware_version": "1.0.0",
       "kind": "reference",
-      "source_commit": "d1e982bf8687ab8fde1ef19c466ed4c9dadc1190",
-      "archive_sha256": "de6178ea6e14ea78aeca987e941a91cc39285cfad97f535612d58520f8f05a47",
-      "binary_sha256": "c1ef2788365d145a98c07ca1c6a98720133ef240444a2955c0713952df88a444",
-      "binary_bytes": 836448,
+      "source_commit": "97f059f2cb23425a377e31c50bce664cf3be536c",
+      "archive_sha256": "bf61bb12ff07b6bacc5bab6577f6b800230d74297d171c3cf254f4e9b41dfd34",
+      "binary_sha256": "d506208ff7cc28da0508b822f9634a8fcbcc4da1d360100578c4b3c84d717b5f",
+      "binary_bytes": 836496,
       "ota_protocol": "esp32-factory-v1"
     },
     {
@@ -75,10 +75,10 @@
       "model_family": "picoferm",
       "firmware_version": "1.0.0",
       "kind": "picoferm-ab",
-      "source_commit": "d1e982bf8687ab8fde1ef19c466ed4c9dadc1190",
-      "archive_sha256": "898a6a08d2108525a28cbe8a901552340886c706574e04e0f31fbbd9b455a76a",
-      "binary_sha256": "7b6f1b59528c68405cbd9655bb9da66eecac73864c31ab1aba7cae09bbb3cb98",
-      "binary_bytes": 400880,
+      "source_commit": "97f059f2cb23425a377e31c50bce664cf3be536c",
+      "archive_sha256": "1de01c7e5ef2a7d1084d07f09d34a263774ae7071e3cd6d2866353fc2213b9bb",
+      "binary_sha256": "42ae8a830b4fa5c939d68ea26c29335f75d247bb0e0320807c7130fa1bba7979",
+      "binary_bytes": 400768,
       "ota_protocol": "esp8266-ab-v1"
     }
   ]
