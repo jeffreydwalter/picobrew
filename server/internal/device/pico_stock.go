@@ -3,8 +3,6 @@ package device
 import (
 	"context"
 	"encoding/hex"
-	"net/http"
-	"time"
 
 	"github.com/jeffreydwalter/picobrew-pico-pro-firmware/server/internal/domain"
 	"github.com/jeffreydwalter/picobrew-pico-pro-firmware/server/internal/firmware"
@@ -12,7 +10,7 @@ import (
 )
 
 type StockRestorer interface {
-	RestoreStock(context.Context, string, string, stockfirmware.RestoreImages, string, func(string) error) error
+	RestoreStock(context.Context, string, string, stockfirmware.RestoreImages, string, *firmware.BackupReceipt, func(string) error) error
 }
 
 type stockState struct {
@@ -87,7 +85,7 @@ func (p *pico) restoreSlot(ctx context.Context, uid, target string, data []byte)
 
 const stockWorkerVersion = "stock-restore-v1"
 
-func (p *pico) startStockWorker(ctx context.Context, uid, model string, worker []byte, previous string, checkpoint func(string) error) error {
+func (p *pico) startStockWorker(ctx context.Context, uid, model string, worker []byte, previous string, backup *firmware.BackupReceipt, checkpoint func(string) error) error {
 	// The preparatory app alone may allocate the third slot, after independently
 	// qualifying the flash and current state. Recovery can only write an existing slot.
 	if previous == "" || previous == "preparing" {
@@ -106,6 +104,12 @@ func (p *pico) startStockWorker(ctx context.Context, uid, model string, worker [
 			}
 			if caps.Model != model || !caps.HubOTAV1 || !caps.StockRestoreOTAV1 {
 				return otaFailure("The running firmware cannot prepare a wireless stock restore")
+			}
+			if backup == nil {
+				return otaFailure("Back up the running firmware before restoring the brewer to stock")
+			}
+			if err := p.checkCCBackup(ctx, app, caps.FirmwareVersion, backup.RunningImage); err != nil {
+				return err
 			}
 			if err := checkpoint("preparing"); err != nil {
 				return err
@@ -169,15 +173,15 @@ func (p *pico) startStockWorker(ctx context.Context, uid, model string, worker [
 	return awaitBoot(ctx, func(c context.Context) bool { _, err := p.stockStatus(c, uid); return err == nil })
 }
 
-func (p *pico) RestoreStock(ctx context.Context, uid, model string, images stockfirmware.RestoreImages, previous string, checkpoint func(string) error) error {
+func (p *pico) RestoreStock(ctx context.Context, uid, model string, images stockfirmware.RestoreImages, previous string, backup *firmware.BackupReceipt, checkpoint func(string) error) error {
 	if err := p.lock(ctx); err != nil {
 		return err
 	}
 	defer p.unlock()
-	remote := &pico{base: p.base, key: p.key, client: &http.Client{Transport: p.client.Transport, CheckRedirect: p.client.CheckRedirect, Timeout: 30 * time.Second}}
+	remote := p.firmwareTransport()
 	switch previous {
 	case "", "preparing", "staging_worker", "selecting_worker":
-		if err := remote.startStockWorker(ctx, uid, model, images.Worker, previous, checkpoint); err != nil {
+		if err := remote.startStockWorker(ctx, uid, model, images.Worker, previous, backup, checkpoint); err != nil {
 			return err
 		}
 	case "application", "recovery", "committing", "rebooting":

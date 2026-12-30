@@ -12,7 +12,11 @@ constexpr std::size_t LegacyRecipeBytes = 54 + RecipeStepCapacity * 28;
 constexpr std::size_t CloudRecipeBytes = LegacyRecipeBytes + 3;
 constexpr std::size_t PakRecipeBytes = LegacyRecipeBytes + 12 + RecipeStepCapacity * 5;
 constexpr std::size_t LegacyZRecipeBytes = 55 + RecipeStepCapacity * 38;
-constexpr std::size_t ZRecipeBytes = 55 + ZProgramStepCapacity * 38;
+constexpr std::size_t FullZRecipeBytes = 55 + ZProgramStepCapacity * 38;
+// Keep the original layouts for existing programs. Long-label records append
+// the bytes following the original 22-byte field for each step.
+constexpr std::size_t ZLabelSuffixBytes = sizeof(RecipeStep::name) - 22;
+constexpr std::size_t ZRecipeBytes = FullZRecipeBytes + ZProgramStepCapacity * ZLabelSuffixBytes;
 static_assert(PakRecipeBytes < ZRecipeBytes && CloudRecipeBytes < ZRecipeBytes,
               "largest record buffer must also fit original cloud and PicoPak programs");
 
@@ -24,12 +28,18 @@ inline std::size_t write_recipe_record(std::uint8_t* bytes, const Recipe& recipe
         bytes[54] = (recipe.is_beer ? 1 : 0) | (recipe.use_pico_pak ? 2 : 0) |
                     (recipe.has_metric ? 4 : 0) | (recipe.is_metric ? 8 : 0);
     }
+#if PICOBREW_Z_PROGRAM_LABEL_BYTES > 20
+    bool extended = recipe.z_program && std::strlen(recipe.name) > 20;
+#endif
     for (unsigned i = 0; i < recipe.step_count; ++i) {
         const auto& step = recipe.steps[i];
         auto* p = recipe.z_program ? bytes + 55 + i * 38 : bytes + 54 + i * 28;
         std::memcpy(p, step.name, 22);
         p[22] = step.location;
         if (recipe.z_program) {
+#if PICOBREW_Z_PROGRAM_LABEL_BYTES > 20
+            extended = extended || std::strlen(step.name) > 20;
+#endif
             const auto& z = step.z;
             p[23] = (z.pause ? 1 : 0) | (z.null_target ? 2 : 0) | (z.has_time ? 4 : 0);
             std::uint64_t bits;
@@ -66,15 +76,22 @@ inline std::size_t write_recipe_record(std::uint8_t* bytes, const Recipe& recipe
         return CloudRecipeBytes;
     }
     if (!recipe.z_program) return LegacyRecipeBytes;
-    return recipe.step_count > RecipeStepCapacity ? ZRecipeBytes : LegacyZRecipeBytes;
+#if PICOBREW_Z_PROGRAM_LABEL_BYTES > 20
+    if (extended) {
+        for (unsigned i = 0; i < recipe.step_count; ++i)
+            std::memcpy(bytes + FullZRecipeBytes + i * ZLabelSuffixBytes, recipe.steps[i].name + 22, ZLabelSuffixBytes);
+        return ZRecipeBytes;
+    }
+#endif
+    return recipe.step_count > RecipeStepCapacity ? FullZRecipeBytes : LegacyZRecipeBytes;
 }
 inline bool read_recipe_record(Recipe& recipe, const std::uint8_t* bytes, std::size_t size) {
-    recipe.z_program = size == ZRecipeBytes || size == LegacyZRecipeBytes;
+    recipe.z_program = size == ZRecipeBytes || size == FullZRecipeBytes || size == LegacyZRecipeBytes;
     if (!recipe.z_program && size != LegacyRecipeBytes && size != CloudRecipeBytes && size != PakRecipeBytes) return false;
     std::memcpy(recipe.id, bytes, 21);
     std::memcpy(recipe.name, bytes + 21, 32);
     recipe.step_count = bytes[53];
-    if (recipe.step_count > (size == ZRecipeBytes ? ZProgramStepCapacity : RecipeStepCapacity)) return false;
+    if (recipe.step_count > (recipe.z_program && size != LegacyZRecipeBytes ? ZProgramStepCapacity : RecipeStepCapacity)) return false;
     unsigned flags = recipe.z_program ? bytes[54] : 1;
     if (flags & ~15u) return false;
     recipe.is_beer = flags & 1;
@@ -106,6 +123,13 @@ inline bool read_recipe_record(Recipe& recipe, const std::uint8_t* bytes, std::s
         }
         const auto* p = recipe.z_program ? bytes + 55 + i * 38 : bytes + 54 + i * 28;
         std::memcpy(step.name, p, 22);
+#if PICOBREW_Z_PROGRAM_LABEL_BYTES > 20
+        if (size == ZRecipeBytes) {
+            std::memcpy(step.name + 22, bytes + FullZRecipeBytes + i * ZLabelSuffixBytes, ZLabelSuffixBytes);
+        } else if (recipe.z_program && !std::memchr(step.name, 0, 21)) {
+            return false;
+        }
+#endif
         step.location = p[22];
         if (recipe.z_program) {
             if (p[23] & ~7u) return false;

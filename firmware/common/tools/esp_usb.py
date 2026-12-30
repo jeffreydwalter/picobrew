@@ -366,7 +366,7 @@ def backup_path(root, identity):
     return directory / "original.zip"
 
 
-def load_original(path, identity, model):
+def read_capture(path, identity):
     data = private_files.read_regular(path, identity.size + 8192, private=True)
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         entries = archive.infolist()
@@ -377,6 +377,11 @@ def load_original(path, identity, model):
             raise ValueError("Invalid full-flash backup archive")
         metadata = json.loads(archive.read("identity.json"))
         flash = archive.read("flash.bin")
+    return flash, metadata
+
+
+def load_original(path, identity, model):
+    flash, metadata = read_capture(path, identity)
     if metadata != backup_metadata(flash, identity, model):
         raise ValueError("Backup model, ROM identity, geometry or digest differs")
     return flash
@@ -387,13 +392,13 @@ def backup_metadata(flash, identity, model):
             "oem_version": stock_version(flash, model), "flash_sha256": sha(flash)}
 
 
-def save_original(path, flash, identity, model):
+def write_capture(path, flash, metadata):
     # All publication paths are exclusive. A second backup job cannot replace an original.
     tmp = path.parent / (".capture-" + uuid.uuid4().hex)
     file = private_files.new_private_file(tmp)
     try:
         with zipfile.ZipFile(file, "w", compression=zipfile.ZIP_STORED) as archive:
-            archive.writestr("identity.json", json.dumps(backup_metadata(flash, identity, model)))
+            archive.writestr("identity.json", json.dumps(metadata))
             archive.writestr("flash.bin", flash)
         private_files.publish(file, tmp, path)
     except BaseException:
@@ -406,6 +411,36 @@ def save_original(path, flash, identity, model):
             os.fsync(fd)
         finally:
             os.close(fd)
+
+
+def save_original(path, flash, identity, model):
+    write_capture(path, flash, backup_metadata(flash, identity, model))
+
+
+def save_current_flash(path, flash, identity):
+    digest = sha(flash)
+    destination = path.with_name("current-" + digest + ".zip")
+    # The ROM identifies the board and flash, even when the installed software
+    # cannot establish a model or version. Never mark this as a factory image.
+    metadata = {"schema_version": 1, "capture_kind": "current-flash",
+                "hardware": asdict(identity), "flash_sha256": digest}
+    try:
+        saved, recorded = read_capture(destination, identity)
+    except FileNotFoundError:
+        try:
+            write_capture(destination, flash, metadata)
+        except FileExistsError:
+            pass  # Another read-only capture may have published the same bytes.
+        saved, recorded = read_capture(destination, identity)
+    if saved != flash or recorded != metadata:
+        raise ValueError("Current flash backup failed identity or content verification")
+    print(f"Verified the current flash backup for this device: {destination}")
+
+
+def verify_second_read(device, current):
+    if device.read() != current:
+        raise ValueError("The full-device reads disagree; capture failed")
+    device.verify_identity()
 
 
 def changed_ranges(current, desired, boot_sector):
@@ -430,27 +465,35 @@ def operation(action, model, device, root, ask=input, *, api_key=None):
     ident.check(model)
     path = backup_path(root, ident)
     print(f"{model} · {ident.chip} · MAC {ident.mac} · {ident.size // MIB} MiB.")
+    print("Reading the complete physical flash…", flush=True)
+    current = device.read()
+    if len(current) != ident.size:
+        raise ValueError("Short physical flash read")
+    version = None
+    if action == "backup":
+        try:
+            version = stock_version(current, model)
+        except ValueError:
+            verify_second_read(device, current)
+            save_current_flash(path, current, ident)
+            return
     original = None
     try:
         original = load_original(path, ident, model)
     except FileNotFoundError:
         if action == "restore":
             raise ValueError("This unit has no private full-flash original. Public OEM files are application updates.")
-    print("Reading the complete physical flash…", flush=True)
-    current = device.read()
-    if len(current) != ident.size:
-        raise ValueError("Short physical flash read")
     if action in ("install", "backup"):
         try:
-            version = stock_version(current, model)
+            if version is None:
+                version = stock_version(current, model)
         except ValueError:
             # A lost browser reply may follow a verified write. Confirm the
             # exact intended target against this MAC's original and stable key.
             # A used/changed filesystem must never be reset on a retry.
             if action != "install" or api_key is None or original is None:
                 raise
-            if device.read() != current:
-                raise ValueError("The full-device reads disagree; no USB write was made") from None
+            verify_second_read(device, current)
             protected = model in ("picostill","z-series") and "recovery.bin" in reference(model)[1]
             if protected:
                 already_installed = installed_factory_matches(current,original,api_key,model)
@@ -463,7 +506,7 @@ def operation(action, model, device, root, ask=input, *, api_key=None):
                 return
             if protected and sha(current[0x8000:0x8c00]) == LEGACY_STILL_TABLE_SHA256:
                 version, target = migrate_factory_layout(current, original, api_key, model)
-                if model == "z-series": preserve_before_migration(path,current)
+                preserve_before_migration(path, current)
                 print(f"USB setup will install {model} {version} with wireless recovery and retain its settings and history.")
                 return write_target(action, device, ident, current, target, ask)
             ab = picoferm_ab_reference() if model == "picoferm" else None
@@ -472,12 +515,12 @@ def operation(action, model, device, root, ask=input, *, api_key=None):
                 if current[:SECTOR] == parts["bootstrap.bin"].ljust(SECTOR, b"\xff"):
                     return reprovision_picoferm(path, device, current, parts, api_key, ask)
                 target = usb_ab.migrate(current, original, wanted, api_key, legacy_applications(model))
+                preserve_before_migration(path, current)
                 print(f"USB setup will retain the paired PicoFerm's settings and history for {version}.")
                 return write_target(action, device, ident, current, target, ask)
             raise ValueError("The machine no longer matches the intended USB installation. Its contents were preserved.") from None
         print(f"Identified active OEM firmware {version}. Verifying with a second full read…", flush=True)
-        if device.read() != current:
-            raise ValueError("The full-device reads disagree; capture failed")
+        verify_second_read(device, current)
         if original is None:
             save_original(path, current, ident, model)
             original = load_original(path, ident, model)
@@ -504,6 +547,9 @@ def operation(action, model, device, root, ask=input, *, api_key=None):
         target = original
         if ask("Restore all original slots, settings and calibration, and remove the custom Hub interface? Type RESTORE: ") != "RESTORE":
             raise ValueError("Restore cancelled before writing")
+        if current != target:
+            verify_second_read(device, current)
+            save_current_flash(path, current, ident)
     return write_target(action, device, ident, current, target, ask)
 
 

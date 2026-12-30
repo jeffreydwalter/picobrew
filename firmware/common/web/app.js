@@ -421,8 +421,13 @@ function zProgramStepLimit() {
   return state.info.z_program_step_capacity ?? state.info.step_capacity ?? 15;
 }
 
+function zProgramLabelLimit() {
+  return state.info.z_program_label_bytes === 31 ? 31 : 20;
+}
+
 function validZProgram(program) {
-  const name=value=>typeof value==='string' && /^[ -~]{1,20}$/.test(value) && value.trim().length>0;
+  const name=value=>typeof value==='string' && value.length<=zProgramLabelLimit() &&
+    !/[^ -~]/.test(value) && value.trim().length>0;
   const seconds=(value,max)=>Number.isInteger(value) && value>=0 && value<=max;
   return hasOnlyFields(program,['Name','IsBeer','UsePicoPakMode','Steps','IsMetric']) && name(program.Name) &&
     typeof program.IsBeer==='boolean' && typeof program.UsePicoPakMode==='boolean' &&
@@ -447,7 +452,7 @@ function addZStep(step={Name:'Mash',StepType:1,Location:2,Temp:65,Time:3600,Drai
     return control;
   }
   const name=field('input','Step name');
-  name.maxLength=20;name.pattern='[ -~]{1,20}';name.title='Use printable ASCII characters.';name.required=true;name.value=step.Name;
+  name.maxLength=zProgramLabelLimit();name.pattern='[ -~]{1,'+name.maxLength+'}';name.title='Use printable ASCII characters.';name.required=true;name.value=step.Name;
   const type=field('select','Step type');
   type.add(new Option('Brew step','1'));type.add(new Option('Pause for operator','2'));
   type.value=String(step.StepType);
@@ -570,7 +575,7 @@ function editRecipe(recipe, existing=false) {
   $('zUnits').value=state.zHasUnit ? (program.IsMetric ? 'C' : 'F') : state.settings.temperature_unit;
   $('zPak').checked=program?.UsePicoPakMode===true;
   $('zBeer').checked=program?.IsBeer===true;
-  $('recipeName').maxLength=program ? 20 : 31;
+  $('recipeName').maxLength=program ? zProgramLabelLimit() : 31;
   $('stepTarget').textContent='Target °'+(program ? $('zUnits').value : 'F');
   $('stepTimeHeading').textContent=program ? 'Hold (min:sec)' : 'Minutes';
   $('stepDrain').textContent=program ? 'Drain (min:sec)' : 'Drain min';

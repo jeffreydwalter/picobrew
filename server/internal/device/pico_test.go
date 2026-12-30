@@ -549,6 +549,62 @@ func TestLongZProgramChecksLiveFormatCapacity(t *testing.T) {
 	}
 }
 
+func TestZProgramLabelsFollowDeviceCapability(t *testing.T) {
+	const longName = "Single Step Infusion Mash"
+	for _, tc := range []struct {
+		model string
+		limit int
+		name  string
+		allow bool
+	}{
+		{"z-series", 0, strings.Repeat("x", 20), true},
+		{"z-series", 0, strings.Repeat("x", 21), false},
+		{"z-series", 0, longName, false},
+		{"z-series", 31, longName, true},
+		{"z-series", 31, strings.Repeat("x", 32), false},
+		{"pico-s", 31, longName, false},
+	} {
+		t.Run(fmt.Sprintf("%s-%d-%d", tc.model, tc.limit, len(tc.name)), func(t *testing.T) {
+			program := domain.ZProgram{Name: tc.name, Steps: []domain.ZProgramStep{{Name: tc.name, Type: 2}}}
+			recipe := domain.MachineRecipe{ID: "test", Name: program.Name, ZProgram: &program}
+			writes := 0
+			family := tc.model
+			if tc.model == "pico-s" {
+				family = "pico-s-pro"
+			}
+			p := testPico(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/api/v1":
+					replyJSON(w, 200, map[string]any{
+						"mode": "standalone", "api_version": 1, "model": tc.model, "model_family": family, "recipe_capacity": 16, "step_capacity": 15,
+						"z_program_maker": true, "z_program_label_bytes": tc.limit, "recipe_create_only": true,
+					})
+				case r.Method == "PUT":
+					writes++
+					var sent struct {
+						Program domain.ZProgram `json:"z_program"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&sent); err != nil || !reflect.DeepEqual(sent.Program, program) {
+						t.Errorf("program changed during transfer: %+v, %v", sent, err)
+					}
+					replyJSON(w, 201, map[string]any{})
+				default:
+					replyJSON(w, 200, map[string]any{"id": recipe.ID, "z_program": program})
+				}
+			})
+			ctx := context.Background()
+			got, err := p.Recipe(ctx, recipe.ID)
+			if (err == nil) != tc.allow || tc.allow && !reflect.DeepEqual(got, recipe) {
+				t.Fatalf("readback = %+v, %v", got, err)
+			}
+			err = p.CreateRecipe(ctx, recipe)
+			if (err == nil) != tc.allow || (writes == 1) != tc.allow {
+				t.Fatalf("writes = %d, err = %v", writes, err)
+			}
+		})
+	}
+}
+
 func TestDedicatedBrewerServiceOperations(t *testing.T) {
 	for _, tc := range []struct {
 		name, flag, path, body, response string

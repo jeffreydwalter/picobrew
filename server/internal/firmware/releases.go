@@ -13,6 +13,8 @@ import (
 
 const MaxReleaseBytes = 12 << 20
 
+const HistoricalBackupSource = "backup-history"
+
 type Release struct {
 	Candidate
 	Kind          string `json:"kind"`
@@ -30,6 +32,11 @@ type ReleaseCatalog struct {
 // Withdrawn reports a previously staged public package that its source no longer lists.
 // User-supplied archives and packages from other sources retain their original provenance.
 func (c ReleaseCatalog) Withdrawn(p Package) bool {
+	if p.Provenance.Source == HistoricalBackupSource {
+		// A history lookup identifies the outgoing image. Its use for
+		// backup cannot on its own make the image installable.
+		return !slices.ContainsFunc(c.Releases, func(r Release) bool { return r.ArchiveSHA256 == p.ID })
+	}
 	if c.ReleaseChannel != "stable" || p.Provenance.Source != "library" || p.Provenance.Repository == "" {
 		return false
 	}

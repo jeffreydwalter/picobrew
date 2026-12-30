@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react'
 import { useHub } from '../context'
-import { activeZStep, sampleZProgram } from '../lib/zProgram'
+import { activeZStep, extendedZLabelBytes, sampleZProgram, stockZLabelBytes } from '../lib/zProgram'
 import { routeLabel } from '../lib/programs'
 import type { Unit, ZProgram, ZProgramStep } from '../types'
 import { Button, Field, IconButton, SectionHeading } from './ui'
@@ -86,16 +86,23 @@ export function ZProgramFields({
   update,
   confirmSample,
   machineStepLimit,
+  machineLabelLimit,
 }: {
   program: ZProgram
   update: (next: ZProgram) => void
   confirmSample: boolean
   machineStepLimit?: number
+  machineLabelLimit?: number
 }) {
   const hub = useHub()
   const libraryStepLimit =
     hub.profiles.find((profile) => profile.id === 'z')?.z_program_max_steps ?? 15
   const stepLimit = Math.min(libraryStepLimit, machineStepLimit ?? libraryStepLimit)
+  const labelLimit = machineLabelLimit ?? extendedZLabelBytes
+  const labelPattern = `[ -~]{1,${labelLimit}}`
+  const needsExtendedLabels =
+    program.Name.length > stockZLabelBytes ||
+    program.Steps.some((s) => s.Name.length > stockZLabelBytes)
   const savedUnit = program.IsMetric === undefined ? '' : program.IsMetric ? 'C' : 'F'
   const unit = savedUnit || hub.unit
   const stepKeys = useRef(program.Steps.map((_, i) => i))
@@ -139,8 +146,8 @@ export function ZProgramFields({
           <Field label="Program name">
             <input
               required
-              maxLength={20}
-              pattern="[ -~]{1,20}"
+              maxLength={labelLimit}
+              pattern={labelPattern}
               value={program.Name}
               onChange={(e) => update({ ...program, Name: e.target.value })}
             />
@@ -161,6 +168,11 @@ export function ZProgramFields({
             </select>
           </Field>
         </div>
+        {machineLabelLimit === undefined && needsExtendedLabels && (
+          <p className="help-text">
+            Names longer than 20 characters require Z firmware that supports extended labels.
+          </p>
+        )}
         <label className="checkbox-row">
           <input
             type="checkbox"
@@ -191,8 +203,8 @@ export function ZProgramFields({
                 <Field label="Step name">
                   <input
                     required
-                    maxLength={20}
-                    pattern="[ -~]{1,20}"
+                    maxLength={labelLimit}
+                    pattern={labelPattern}
                     value={s.Name}
                     onChange={(e) => changeStep(i, { ...s, Name: e.target.value })}
                   />

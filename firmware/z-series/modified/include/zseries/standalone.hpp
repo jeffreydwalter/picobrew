@@ -88,6 +88,10 @@ private:
     api::Result display(api::Display&);
     api::Result read_display(std::uint32_t, std::size_t, std::uint8_t*, std::size_t);
     bool handle_head(oem::HeadEventKind);
+    bool scroll_brew_label(std::uint32_t now);
+    char scrolling_label_[65] = {};
+    std::uint32_t label_start_ = 0;
+    unsigned label_page_ = 0, label_offset_ = 0;
     api::Result select_saved_recipe(std::size_t index);
     std::size_t kit_index_ = 0;
     std::uint32_t kit_revision_ = 0, selected_revision_ = 0;

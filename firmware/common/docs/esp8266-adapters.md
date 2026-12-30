@@ -94,11 +94,15 @@ full retained history while recovering filesystem working space.
 | Ferm, exact ESP8266 linker geometry | `0xFB000` | 4224 | 535885 | 421429 | Pass |
 | Still, historical ESP32 default geometry model | `0x16F000` | 4224 | 889795 | 484681 | Pass |
 | Still, selected modified ESP32 reference model | `0x200000` | 4224 | 889795 | 1030606 | Pass |
+| Z, deployed ESP32 partition geometry model | `0x16F000` | 4224 | 852145 | 522331 | Pass |
 
-Each completed run retains 358 filesystem objects; Ferm stores 429,299 payload
-bytes and Still 727,757. The test reads the final history page both before and
-after remount, then starts session 2 and writes another 25 samples, exercising
-replacement-bank reserve after a full history.
+The completed Ferm and Still runs retain 358 filesystem objects. Ferm stores
+429,299 payload bytes and Still 727,757. The Z run retains 392 objects and
+696,585 payload bytes. Each supported case reads the final history page before
+and after remount, starts session 2 and writes another 25 periodic samples.
+The Z workload then reads both generations in all 16 recipe slots. Each
+generation contains a 1,015-byte Program Maker record with 20 steps, and each
+31-byte label is checked through its last character.
 
 The smaller Ferm-region Still stress run remains an explicit failure: it stops
 at 3,644 samples and cannot complete engine initialization after remount. Its
@@ -126,6 +130,8 @@ python firmware/common/tools/build_esp8266_adapters.py \
   --arduino /path/to/esp8266-2.4.1 --toolchain /path/to/xtensa-lx106-elf
 python firmware/common/tools/validate_esp8266_adapters.py \
   --arduino /path/to/esp8266-2.4.1 --i386 /path/to/i386-native --write-report
+python firmware/common/tools/validate_spiffs_capacity.py \
+  --arduino /path/to/esp8266-2.4.1 --esp32-sdk /path/to/arduino-esp32-1.0.1 --write-report
 PICO_ESP8266_SDK=/path/to/esp8266-2.4.1 \
   python -m unittest discover -s firmware/common/tests -p 'test_*storage.py' -v
 PICO_ESP8266_SDK=/path/to/esp8266-2.4.1 \

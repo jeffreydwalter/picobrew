@@ -8,6 +8,7 @@ import type { Recipe } from '../types'
 import { TransferDialog } from './TransferDialog'
 
 const picoUID = 'a'.repeat(32)
+const zUID = '801122334455'
 const zAddress = 'http://192.168.20.35'
 const recipes = [
   { id: 'pale', name: 'Pale ale', revision: 4 },
@@ -59,6 +60,8 @@ async function chooseTarget(
     }
     if (path === '/api/v1/stock-picos')
       return json({ machines: [{ uid: picoUID, name: 'Kitchen Pico', model: 'pico-c' }] })
+    if (path === '/api/v1/stock-z-sync')
+      return json({ machines: [{ uid: zUID, name: 'Garage Z1' }] })
     if (path === '/api/v1/stock-z-programs')
       return json({ machines: [{ id: 'module', name: 'Z downstairs', base_url: zAddress }] })
     if (path === '/api/v1/brew-groups')
@@ -84,7 +87,8 @@ async function chooseTarget(
     )
   )
   const user = userEvent.setup()
-  await screen.findByRole('option', { name: name + ' · Original firmware' })
+  const delivery = id.startsWith('stock-z:') ? 'Program Maker' : 'Brewer menu'
+  await screen.findByRole('option', { name: name + ' · ' + delivery })
   await user.selectOptions(screen.getByLabelText('Transfer to machine'), id)
   await screen.findByRole('dialog', { name: 'Send to ' + name })
   expect(calls).toHaveLength(0)
@@ -136,6 +140,8 @@ it('requires a fresh Z preview and address confirmation after changing recipes, 
     return json({
       program_name: id === 'amber' ? 'Amber Program' : 'Pale Program',
       step_count: 2,
+      label_changes:
+        id === 'pale' ? [{ source: 'Single Step Infusion Mash', label: 'Mash', step: 1 }] : [],
       temperature_limits:
         id === 'pale' ? [{ step: 'Boil', requested_c: 96, maximum_c: 94.45 }] : [],
       program_hash: 'program-' + id,
@@ -148,6 +154,7 @@ it('requires a fresh Z preview and address confirmation after changing recipes, 
     screen.getByRole('checkbox', { name: /Z downstairs at http:\/\/192\.168\.20\.35 is idle/ })
   await preview()
   expect(((await replace()) as HTMLButtonElement).disabled).toBe(true)
+  expect(screen.getByText('Step 1 · “Single Step Infusion Mash” appears as “Mash”')).toBeTruthy()
   expect(screen.getByText(/Boil requests 204.8 °F. The Z limits it to 202 °F/)).toBeTruthy()
   expect(calls[0].body).toEqual({
     recipe_id: pale.id,
@@ -160,6 +167,7 @@ it('requires a fresh Z preview and address confirmation after changing recipes, 
   await preview()
   expect(((await replace()) as HTMLButtonElement).disabled).toBe(true)
   expect((confirmation() as HTMLInputElement).checked).toBe(false)
+  expect(screen.queryByRole('heading', { name: 'Labels on the Z' })).toBeNull()
   expect(screen.queryByRole('heading', { name: 'Kettle temperature' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Offer recipe to Brew class' })).toBeNull()
   await user.click(confirmation())
@@ -185,4 +193,45 @@ it('requires a fresh Z preview and address confirmation after changing recipes, 
       group_revision: 3,
     },
   })
+})
+
+it('publishes a stock Z menu for its next sync, with reviewed revisions and no tag or LAN replacement', async () => {
+  const { user, calls } = await chooseTarget('stock-z-sync:' + zUID, 'Garage Z1', (_, data) => {
+    const refs = data.recipes as { recipe_id: string; revision: number }[]
+    return json({
+      published: data.publish === true,
+      review_hash: 'z-menu-' + refs.length,
+      items: refs.map((ref) => ({
+        ...ref,
+        name: recipes.find((recipe) => recipe.id === ref.recipe_id)!.name,
+        step_count: 7,
+        start_water_ml: 9600,
+        label_changes: [{ source: 'Single Step Infusion Mash', label: 'Mash', step: 3 }],
+      })),
+    })
+  })
+  expect(screen.queryByLabelText(/RFID tag/)).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Preview recipe' }))
+  await screen.findByRole('heading', { name: pale.name })
+  expect(screen.getByText('Step 3 · “Single Step Infusion Mash” appears as “Mash”')).toBeTruthy()
+  expect(screen.getByText('Starting water: 9.6 L')).toBeTruthy()
+  await user.click(screen.getByRole('checkbox', { name: amber.name }))
+  expect(screen.queryByRole('button', { name: 'Publish to brewer menu' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Preview recipes' }))
+  await screen.findByRole('heading', { name: amber.name })
+  await user.click(screen.getByRole('button', { name: 'Publish to brewer menu' }))
+  await screen.findByText(/Published. Open the recipe menu/)
+  expect(calls).toHaveLength(3)
+  expect(calls[2]).toEqual({
+    path: '/api/v1/stock-z-sync/' + zUID + '/recipes',
+    body: {
+      recipes: [
+        { recipe_id: pale.id, revision: pale.revision },
+        { recipe_id: amber.id, revision: amber.revision },
+      ],
+      publish: true,
+      review_hash: 'z-menu-2',
+    },
+  })
+  expect(screen.queryByRole('button', { name: /Offer recipe to/ })).toBeNull()
 })

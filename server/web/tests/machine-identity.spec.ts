@@ -121,7 +121,7 @@ for (const viewport of [
     await expect(setup.getByRole('button', { name: 'Install standalone firmware' })).toBeDisabled()
     await setup.getByLabel('Physical Pico C display controller').selectOption('ssd1309')
     await setup.getByLabel('USB operation').selectOption('backup')
-    await expect(setup.getByRole('button', { name: 'Back up original firmware' })).toBeEnabled()
+    await expect(setup.getByRole('button', { name: 'Back up firmware' })).toBeEnabled()
     await expect(setup.locator('input[type=file], input[type=password]')).toHaveCount(0)
     expect(await setup.evaluate((d) => d.scrollWidth <= d.clientWidth + 1)).toBe(true)
     await setup.getByRole('button', { name: 'Back to Add machine' }).click()

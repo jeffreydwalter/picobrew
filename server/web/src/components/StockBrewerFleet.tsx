@@ -6,6 +6,8 @@ import { routeLabel } from '../lib/programs'
 import { dateLabel, duration, modelLabel, temperature } from '../lib/utils'
 import { Button, Confirm, ErrorBanner, Field, IconButton, Modal, SectionHeading } from './ui'
 import { StockRecipeTransfer, type StockTarget } from './StockRecipeTransfer'
+import { StockZFirmware } from './StockZFirmware'
+import { StockZFactoryImages } from './StockZFactoryImages'
 import type { NetworkCandidate } from './NetworkDiscovery'
 
 type MenuItem = { recipe_id: string; revision: number; rfid?: string; program: { name: string } }
@@ -23,6 +25,12 @@ type StockPico = {
   report?: StockPicoReport
 }
 type StockZ = { id: string; name: string; base_url: string }
+type StockZCheckIn = { uid: string; firmware: string; last_seen: string }
+type StockZSync = StockZCheckIn & {
+  name: string
+  items: { recipe_id: string; revision: number; name: string }[]
+}
+type SyncFleet = { machines: StockZSync[]; recent: StockZCheckIn[] }
 const changeEvent = 'stock-brewers-changed'
 
 export function useStockBrewerFleet(enabled: boolean) {
@@ -31,57 +39,79 @@ export function useStockBrewerFleet(enabled: boolean) {
     30000
   )
   const zs = useResource<{ machines: StockZ[] }>(enabled ? '/stock-z-programs' : null)
+  const sync = useResource<SyncFleet>(enabled ? '/stock-z-sync' : null, 30000)
   useEffect(() => {
     if (!enabled) return
     function changed() {
       picos.reload()
       zs.reload()
+      sync.reload()
     }
     window.addEventListener(changeEvent, changed)
     return () => window.removeEventListener(changeEvent, changed)
-  }, [enabled, picos.reload, zs.reload])
+  }, [enabled, picos.reload, zs.reload, sync.reload])
   return {
     picos: picos.data?.machines || [],
     zs: zs.data?.machines || [],
-    loading: enabled && (picos.loading || zs.loading),
-    error: picos.error || zs.error,
+    syncModules: sync.data?.machines || [],
+    loading: enabled && (picos.loading || zs.loading || sync.loading),
+    error: picos.error || zs.error || sync.error,
   }
 }
 
 export function StockBrewerSetup({
   candidate,
+  directFrom,
   onBack,
   onClose,
 }: {
   candidate?: NetworkCandidate
+  directFrom?: { name: string; uid: string }
   onBack: () => void
   onClose: () => void
 }) {
   const hub = useHub()
-  const [model, setModel] = useState(candidate?.model === 'z-series' ? 'z-series' : '')
-  const [name, setName] = useState('')
+  const [model, setModel] = useState(
+    directFrom || candidate?.model === 'z-series' ? 'z-series' : ''
+  )
+  const [name, setName] = useState(directFrom?.name || '')
   const [uid, setUID] = useState(candidate?.serial || '')
   const [address, setAddress] = useState(candidate?.base_url || '')
+  const [zConnection, setZConnection] = useState('program-maker')
+  const [syncUID, setSyncUID] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const z = model === 'z-series'
+  const zSync = z && zConnection === 'sync'
   const recent = useResource<{ recent_uids: string[] }>(
-    !z && !hub.session.demo ? '/stock-picos' : null
+    model && !z && !hub.session.demo ? '/stock-picos' : null
   )
+  const sync = useResource<SyncFleet>(zSync && !hub.session.demo ? '/stock-z-sync' : null, 10000)
+  const sightings = sync.data?.recent || []
+  const seen = sightings.find((item) => item.uid === syncUID)
   async function submit(e: FormEvent) {
     e.preventDefault()
-    if (busy) return
+    if (busy || (zSync && !seen)) return
     setBusy(true)
     setError('')
     try {
-      await api(z ? '/stock-z-programs' : '/stock-picos', {
+      await api(zSync ? '/stock-z-sync' : z ? '/stock-z-programs' : '/stock-picos', {
         method: 'POST',
-        body: z
-          ? { name: name.trim(), base_url: address.trim() }
-          : { name: name.trim(), model, uid: uid.trim() },
+        body: {
+          name: name.trim(),
+          ...(zSync
+            ? { uid: syncUID }
+            : z
+              ? { base_url: address.trim() }
+              : { model, uid: uid.trim() }),
+        },
       })
       window.dispatchEvent(new Event(changeEvent))
-      hub.notify(`${name.trim()} added to the brewery.`)
+      hub.notify(
+        z && !zSync
+          ? `Program Maker connected at ${address.trim()}.`
+          : `${name.trim()} added to the brewery.`
+      )
       onClose()
     } catch (e) {
       setError(errorMessage(e))
@@ -91,7 +121,7 @@ export function StockBrewerSetup({
   }
   return (
     <Modal
-      title="Add a stock brewer"
+      title={directFrom ? `Connect ${directFrom.name} directly` : 'Add a stock brewer'}
       onClose={() => {
         if (!busy) onBack()
       }}
@@ -100,47 +130,116 @@ export function StockBrewerSetup({
           <Button variant="secondary" disabled={busy} onClick={onBack}>
             Back
           </Button>
-          <Button type="submit" form="stock-brewer-form" disabled={busy}>
+          <Button type="submit" form="stock-brewer-form" disabled={busy || (zSync && !seen)}>
             <Plus size={16} />
-            Add stock brewer
+            {directFrom ? 'Connect directly' : 'Add stock brewer'}
           </Button>
         </>
       }
     >
       <form id="stock-brewer-form" onSubmit={submit}>
-        <Field label="Model on the brewer">
-          <select value={model} required disabled={busy} onChange={(e) => setModel(e.target.value)}>
-            <option value="">Choose a model</option>
-            {['pico-c', 'pico-s', 'pico-pro', 'z-series'].map((v) => (
-              <option key={v} value={v}>
-                {modelLabel(v)}
-              </option>
-            ))}
-          </select>
-        </Field>
+        {!directFrom && (
+          <Field label="Model on the brewer">
+            <select
+              value={model}
+              required
+              disabled={busy}
+              onChange={(e) => setModel(e.target.value)}
+            >
+              <option value="">Choose a model</option>
+              {['pico-c', 'pico-s', 'pico-pro', 'z-series'].map((v) => (
+                <option key={v} value={v}>
+                  {modelLabel(v)}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
         <Field label="Machine name">
           <input
             value={name}
             disabled={busy}
             required
-            maxLength={100}
+            maxLength={z ? 80 : 100}
             onChange={(e) => setName(e.target.value)}
           />
         </Field>
-        {z ? (
-          <Field
-            label="Program Maker address"
-            hint="Enter the stock Z module’s local HTTP address. The Hub checks for Program Maker before adding it."
-          >
-            <input
-              type="url"
-              required
+        {z && !directFrom && (
+          <Field label="Connect this Z through">
+            <select
+              value={zConnection}
               disabled={busy}
-              placeholder="http://192.168.1.42"
-              value={address}
-              onChange={(e) => setAddress(e.target.value)}
-            />
+              onChange={(e) => setZConnection(e.target.value)}
+            >
+              <option value="program-maker">Direct · Program Maker (0.0.119)</option>
+              <option value="sync">Factory recipe menu sync (0.0.116 or 0.0.119)</option>
+            </select>
           </Field>
+        )}
+        {zSync ? (
+          <>
+            <Field label="Z module" hint="Select the module whose ID matches your brewer.">
+              <select
+                required
+                disabled={busy || !sightings.length}
+                value={seen?.uid || ''}
+                onChange={(e) => setSyncUID(e.target.value)}
+              >
+                <option value="">Choose a recent check-in</option>
+                {sightings.map((device) => (
+                  <option key={device.uid} value={device.uid}>
+                    {device.uid} · Firmware {device.firmware} · {dateLabel(device.last_seen)}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            {!sightings.length && !sync.error && (
+              <p role="status">
+                {sync.loading ? 'Checking for Z modules…' : 'Waiting for a Z module to check in.'}
+              </p>
+            )}
+            <p className="help-text">
+              The module appears here when its factory service request reaches this Hub. Stock
+              0.0.116 uses this connection for its recipe menu.
+            </p>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={busy || sync.loading}
+              onClick={sync.reload}
+            >
+              <RefreshCw size={15} /> Check again
+            </Button>
+            <ErrorBanner message={sync.error} />
+          </>
+        ) : z ? (
+          <>
+            {directFrom && (
+              <p>
+                Confirm that module {directFrom.uid} shows 0.0.119 at its dial, then enter that
+                module’s local address. Program Maker does not report its module ID.
+              </p>
+            )}
+            <Field
+              label="Program Maker address"
+              hint="The Hub connects to this Z over your local network for live readings and one working recipe. No factory check-in or DNS change is needed."
+            >
+              <input
+                type="url"
+                required
+                disabled={busy}
+                placeholder="http://192.168.1.42"
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+              />
+            </Field>
+            {directFrom && (
+              <p className="help-text">
+                Your published dial menu stays in the separate recipe sync connection. Keep using it
+                or remove that connection from the Brewery page.
+              </p>
+            )}
+          </>
         ) : (
           <>
             <Field
@@ -304,6 +403,9 @@ export function StockBrewerFleet({ fleet }: { fleet: ReturnType<typeof useStockB
   const hub = useHub()
   const [transfer, setTransfer] = useState<StockTarget | null>(null)
   const [readings, setReadings] = useState<StockZ | null>(null)
+  const [factoryFiles, setFactoryFiles] = useState(false)
+  const [firmware, setFirmware] = useState<StockZSync | null>(null)
+  const [directFrom, setDirectFrom] = useState<StockZSync | null>(null)
   const [removal, setRemoval] = useState<{
     path: string
     title: string
@@ -312,7 +414,8 @@ export function StockBrewerFleet({ fleet }: { fleet: ReturnType<typeof useStockB
   } | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  if (!fleet.picos.length && !fleet.zs.length && !fleet.error) return null
+  if (!fleet.picos.length && !fleet.zs.length && !fleet.syncModules.length && !fleet.error)
+    return null
   async function remove() {
     if (!removal || busy) return
     setBusy(true)
@@ -333,20 +436,33 @@ export function StockBrewerFleet({ fleet }: { fleet: ReturnType<typeof useStockB
       name: p.name,
       model: p.model,
       path: '/stock-picos/' + p.uid,
-      items: p.items,
+      items: p.items.map((item) => ({ ...item, name: item.program.name })),
       uid: p.uid,
       report: p.report,
       z: null as StockZ | null,
+      sync: null as StockZSync | null,
     })),
     ...fleet.zs.map((z) => ({
       id: 'stock-z:' + z.id,
       name: z.name,
       model: 'z-series',
       path: '/stock-z-programs/' + z.id,
-      items: [] as MenuItem[],
+      items: [],
       uid: '',
       report: undefined,
       z,
+      sync: null,
+    })),
+    ...fleet.syncModules.map((module) => ({
+      id: 'stock-z-sync:' + module.uid,
+      name: module.name,
+      model: 'z-series',
+      path: '/stock-z-sync/' + module.uid,
+      items: module.items.map((item) => ({ ...item, rfid: undefined })),
+      uid: module.uid,
+      report: undefined,
+      z: null,
+      sync: module,
     })),
   ]
   return (
@@ -356,7 +472,14 @@ export function StockBrewerFleet({ fleet }: { fleet: ReturnType<typeof useStockB
       {rows.map((row) => (
         <article className="panel brewery-row" key={row.id}>
           <div className="brewery-session">
-            <small>{modelLabel(row.model)} · Factory firmware</small>
+            <small>
+              {modelLabel(row.model)} ·{' '}
+              {row.sync
+                ? 'Factory recipe sync'
+                : row.z
+                  ? 'Direct · Program Maker'
+                  : 'Factory firmware'}
+            </small>
             <h3>{row.name}</h3>
             <span>{row.z?.base_url || row.uid}</span>
           </div>
@@ -370,18 +493,18 @@ export function StockBrewerFleet({ fleet }: { fleet: ReturnType<typeof useStockB
                   <ul>
                     {row.items.map((item) => (
                       <li key={item.recipe_id}>
-                        <strong>{item.program.name}</strong>{' '}
+                        <strong>{item.name}</strong>{' '}
                         <small>
                           Revision {item.revision}
                           {item.rfid && ` · Tag ${item.rfid}`}
                         </small>{' '}
                         <IconButton
-                          label={`Remove ${item.program.name} from ${row.name} menu`}
+                          label={`Remove ${item.name} from ${row.name} menu`}
                           onClick={() => {
                             setError('')
                             setRemoval({
                               path: `${row.path}/recipes/${encodeURIComponent(item.recipe_id)}`,
-                              title: `Remove ${item.program.name}?`,
+                              title: `Remove ${item.name}?`,
                               description: `Remove this recipe from ${row.name}’s published menu.`,
                               label: 'Remove from menu',
                             })
@@ -399,6 +522,20 @@ export function StockBrewerFleet({ fleet }: { fleet: ReturnType<typeof useStockB
             )}
           </div>
           <div className="brewery-reading">
+            {row.sync && (
+              <>
+                <small>Last check-in</small>
+                <span>{dateLabel(row.sync.last_seen)}</span>
+                <Button variant="ghost" onClick={() => setFirmware(row.sync)}>
+                  Firmware {row.sync.firmware}
+                </Button>
+                {row.sync.firmware === '0.0.119' && (
+                  <Button variant="ghost" onClick={() => setDirectFrom(row.sync)}>
+                    Connect via Program Maker
+                  </Button>
+                )}
+              </>
+            )}
             {row.report?.last_state != null && row.report.state_at && (
               <>
                 <small>Latest reported state</small>
@@ -416,9 +553,14 @@ export function StockBrewerFleet({ fleet }: { fleet: ReturnType<typeof useStockB
               </>
             )}
             {row.z && (
-              <Button variant="ghost" onClick={() => setReadings(row.z)}>
-                View readings
-              </Button>
+              <>
+                <Button variant="ghost" onClick={() => setReadings(row.z)}>
+                  View readings
+                </Button>
+                <Button variant="ghost" onClick={() => setFactoryFiles(true)}>
+                  Factory firmware files
+                </Button>
+              </>
             )}
           </div>
           <div className="brewery-actions">
@@ -436,14 +578,16 @@ export function StockBrewerFleet({ fleet }: { fleet: ReturnType<typeof useStockB
               {row.z ? 'Load program' : 'Send recipe'}
             </Button>
             <IconButton
-              label={`Remove ${row.name}`}
+              label={row.sync ? `Remove recipe sync for ${row.name}` : `Remove ${row.name}`}
               onClick={() => {
                 setError('')
                 setRemoval({
                   path: row.path,
-                  title: `Remove ${row.name}?`,
-                  description: `Remove this stock brewer from the Hub. Recorded sessions remain in the brew journal.`,
-                  label: 'Remove machine',
+                  title: row.sync ? `Remove recipe sync for ${row.name}?` : `Remove ${row.name}?`,
+                  description: row.sync
+                    ? 'This removes the module’s published dial menu and factory update offers. Any direct Program Maker connection remains available.'
+                    : 'Remove this stock brewer from the Hub. Recorded sessions remain in the brew journal.',
+                  label: row.sync ? 'Remove recipe sync' : 'Remove machine',
                 })
               }}
             >
@@ -460,6 +604,26 @@ export function StockBrewerFleet({ fleet }: { fleet: ReturnType<typeof useStockB
         />
       )}
       {readings && <StockZReadings machine={readings} onClose={() => setReadings(null)} />}
+      {factoryFiles && (
+        <StockZFactoryImages initialVersion="0.0.119" onClose={() => setFactoryFiles(false)} />
+      )}
+      {firmware && !directFrom && (
+        <StockZFirmware
+          machine={firmware}
+          onClose={() => setFirmware(null)}
+          onDirect={() => setDirectFrom(firmware)}
+        />
+      )}
+      {directFrom && (
+        <StockBrewerSetup
+          directFrom={directFrom}
+          onBack={() => setDirectFrom(null)}
+          onClose={() => {
+            setDirectFrom(null)
+            setFirmware(null)
+          }}
+        />
+      )}
       {removal && (
         <Confirm
           title={removal.title}

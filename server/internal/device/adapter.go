@@ -134,7 +134,7 @@ func validateRecipe(recipe domain.MachineRecipe) error {
 		if !recipeID.MatchString(recipe.ID) || len(recipe.Steps) != 0 || recipe.Name != recipe.ZProgram.Name {
 			return invalid("check the Z program identity and schedule")
 		}
-		if err := recipe.ZProgram.Validate(); err != nil {
+		if err := recipe.ZProgram.ValidateLabelLimit(domain.ExtendedZLabelBytes); err != nil {
 			return invalid(err.Error())
 		}
 		return nil

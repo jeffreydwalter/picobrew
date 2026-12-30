@@ -3,6 +3,7 @@ import { RefreshCw, Save } from 'lucide-react'
 import { useHub } from '../context'
 import { api, APIError, errorMessage } from '../lib/api'
 import { copyProgram } from '../lib/programs'
+import { zProgramLabelLimit } from '../lib/zProgram'
 import type { MachineRecipe } from '../types'
 import { Button, ErrorBanner, Field, Modal } from './ui'
 import { ProgramFields } from './Program'
@@ -126,6 +127,7 @@ export function InstalledProgramDialog({
               key={generation}
               confirmSample
               program={program.z_program}
+              machineLabelLimit={zProgramLabelLimit(target?.capabilities)}
               machineStepLimit={
                 target?.capabilities?.z_program_step_capacity ??
                 target?.capabilities?.step_capacity ??

@@ -340,6 +340,16 @@ func (p *pico) readRecipeSlot(ctx context.Context, id string) (recipeSlot, error
 	if recipe.ID != id || validateRecipe(recipe.MachineRecipe) != nil {
 		return recipeSlot{}, &Error{Code: "invalid_response", Message: "Device returned an invalid recipe"}
 	}
+	if recipe.ZProgram != nil {
+		if p.capabilities == nil {
+			if _, err := p.discover(ctx); err != nil {
+				return recipeSlot{}, err
+			}
+		}
+		if err := recipe.ZProgram.ValidateLabelLimit(p.capabilities.ZProgramLabelLimit()); err != nil {
+			return recipeSlot{}, &Error{Code: "invalid_response", Message: "Device returned a program outside its advertised label limit"}
+		}
+	}
 	return recipe, nil
 }
 
@@ -409,6 +419,11 @@ func (p *pico) writeRecipe(ctx context.Context, recipe domain.MachineRecipe, cre
 		}
 		if recipe.ZProgram != nil && (capabilities.Model != "z-series" || !capabilities.ZProgramMaker) {
 			return unsupportedCapability("z_program_maker")
+		}
+		if recipe.ZProgram != nil {
+			if err := recipe.ZProgram.ValidateLabelLimit(capabilities.ZProgramLabelLimit()); err != nil {
+				return invalid(err.Error())
+			}
 		}
 		if recipe.ZProgram != nil && recipe.StepCount() > capabilities.RecipeStepLimit(recipe) {
 			return &Error{StatusCode: 409, Code: "recipe_step_capacity", Message: fmt.Sprintf("This Z firmware supports up to %d Program Maker steps", capabilities.RecipeStepLimit(recipe))}

@@ -191,14 +191,7 @@ func (s *Server) installFirmware(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var saved firmware.Package
-	s.firmwareMu.Lock()
-	_, err = s.db.Get(firmwareRecordKind, in.PackageID, &saved)
-	var archive []byte
-	if err == nil {
-		archive, err = s.readFirmwareArchive(in.PackageID)
-	}
-	s.firmwareMu.Unlock()
+	saved, archive, err := s.firmwareForInstall(in.PackageID)
 	if err != nil {
 		s.firmwareError(w, err)
 		return
@@ -214,14 +207,7 @@ func (s *Server) installFirmware(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var payload firmware.UpdatePayload
-	if saved.SupportsFermOTA() {
-		payload, err = firmware.ReadPicoFermUpdate(archive, saved.Candidate)
-	} else if saved.SupportsFactoryOTA() {
-		payload, err = firmware.ReadFactoryUpdate(archive, saved.Candidate)
-	} else {
-		payload, err = firmware.ReadUpdatePayload(archive)
-	}
+	payload, err := readWirelessPayload(archive, saved.Candidate)
 	if err != nil {
 		s.firmwareError(w, err)
 		return
@@ -240,7 +226,36 @@ func (s *Server) installFirmware(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	receipt := firmware.InstallReceipt{UID: in.UID, Model: model, DisplayVariant: display, PackageID: in.PackageID, Started: time.Now().UTC(), State: "running", Stage: "checking", Message: "Checking recovery, transferring the package and confirming the new boot."}
+	// A retry after recovery entry may no longer be able to read the outgoing
+	// application. New transfers pin the exact source image in their receipt.
+	backup := prior.Backup
+	legacyWithOldApp := resume && backup == nil && view.Online && view.Capabilities != nil && view.Capabilities.FirmwareVersion != payload.FirmwareVersion
+	if !resume || legacyWithOldApp {
+		outgoing, err := s.backupDeviceFirmware(r.Context(), d, in.UID, model, display)
+		if err != nil {
+			s.firmwareBackupError(w, err)
+			return
+		}
+		backup = &outgoing
+	} else if backup != nil {
+		if backup.UID != in.UID || backup.Model != model || backup.DisplayVariant != display {
+			s.fail(w, 409, "backup_mismatch", "The recorded backup belongs to a different machine.")
+			return
+		}
+		if _, err := s.readFirmwareBackup(backup.PackageID); err != nil {
+			// Recover the same image from another checked source before resuming.
+			outgoing, err := s.backupRunningImage(r.Context(), view.ID, backup.RunningImage)
+			if err != nil {
+				s.firmwareBackupError(w, err)
+				return
+			}
+			backup = &outgoing
+		}
+	}
+	if backup != nil {
+		payload.BackupImage = &backup.RunningImage
+	}
+	receipt := firmware.InstallReceipt{Backup: backup, UID: in.UID, Model: model, DisplayVariant: display, PackageID: in.PackageID, Started: time.Now().UTC(), State: "running", Stage: "checking", Message: "Checking recovery, transferring the package and confirming the new boot."}
 	previousStage := ""
 	if resume {
 		previousStage = prior.Stage

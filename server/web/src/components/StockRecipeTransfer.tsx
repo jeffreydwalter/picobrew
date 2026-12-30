@@ -5,8 +5,10 @@ import type { Adapted, Ingredient, MachineRecipe, Recipe } from '../types'
 import type { BrewGroup } from './BrewGroups'
 import { Button, ErrorBanner, Field, Modal } from './ui'
 import { TransferLoadingSheet } from './RecipeLoadingSheet'
+import { useRecipeQuantity } from './RecipeMeasures'
 import { ProgramTable } from './Program'
 import { StockZTemperatureLimits, type StockZTemperatureLimit } from './StockZTemperatureLimits'
+import { StockZDialLabels, type StockZLabelChange } from './StockZDialLabels'
 
 export type StockTarget = { id: string; name: string; model: string; base_url?: string }
 type PicoMachine = { uid: string; name: string; model: string }
@@ -16,14 +18,28 @@ export function useStockTargets() {
   const live = !useHub().session.demo
   const picos = useResource<{ machines: PicoMachine[] }>(live ? '/stock-picos' : null)
   const modules = useResource<{ machines: ZMachine[] }>(live ? '/stock-z-programs' : null)
+  const sync = useResource<{ machines: { uid: string; name: string }[] }>(
+    live ? '/stock-z-sync' : null
+  )
   return [
-    ...(picos.data?.machines || []).map((m) => ({ ...m, id: 'stock-pico:' + m.uid })),
+    ...(picos.data?.machines || []).map((m) => ({
+      ...m,
+      id: 'stock-pico:' + m.uid,
+      delivery: 'Brewer menu',
+    })),
+    ...(sync.data?.machines || []).map((m) => ({
+      id: 'stock-z-sync:' + m.uid,
+      name: m.name,
+      model: 'z-series',
+      delivery: 'Brewer menu',
+    })),
     ...(modules.data?.machines || []).map((m) => ({
       ...m,
       id: 'stock-z:' + m.id,
       model: 'z-series',
+      delivery: 'Program Maker',
     })),
-  ] as StockTarget[]
+  ]
 }
 
 type Item = {
@@ -31,7 +47,10 @@ type Item = {
   ingredients?: Ingredient[]
   program?: MachineRecipe
   program_name?: string
+  name?: string
+  start_water_ml?: number
   step_count?: number
+  label_changes?: StockZLabelChange[]
   temperature_limits?: StockZTemperatureLimit[]
   batch_liters?: number
   hop_slots_by_minute?: Adapted['hop_slots_by_minute']
@@ -52,10 +71,15 @@ export function StockRecipeTransfer({
   onClose: () => void
   back?: () => void
 }) {
-  const z = target.id.startsWith('stock-z:')
+  const quantity = useRecipeQuantity()
+  const programMaker = target.id.startsWith('stock-z:')
+  const picoMenu = target.id.startsWith('stock-pico:')
   const machine = encodeURIComponent(target.id.slice(target.id.indexOf(':') + 1))
-  const base = (z ? '/stock-z-programs/' : '/stock-picos/') + machine
-  const [ids, choose] = useState(z && initialSelection.length > 1 ? [] : initialSelection)
+  const base =
+    (programMaker ? '/stock-z-programs/' : picoMenu ? '/stock-picos/' : '/stock-z-sync/') + machine
+  const [ids, choose] = useState(
+    programMaker && initialSelection.length > 1 ? [] : initialSelection
+  )
   const [tags, setTags] = useState<Record<string, string>>({})
   const [query, search] = useState('')
   const [review, setReview] = useState<Preview | null>(null)
@@ -65,31 +89,33 @@ export function StockRecipeTransfer({
   const [offerMessage, setOfferMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const groups = useResource<{ groups: BrewGroup[] }>(z ? '/brew-groups' : null)
+  const groups = useResource<{ groups: BrewGroup[] }>(programMaker ? '/brew-groups' : null)
   const group = groups.data?.groups?.find((g) => g.device_ids.includes(target.id))
   const selected = recipes.filter((r) => ids.includes(r.id))
   const refs = selected.map((r) => ({
     recipe_id: r.id,
     revision: r.revision,
-    ...(tags[r.id] !== undefined && { rfid: tags[r.id].trim() }),
+    ...(picoMenu && tags[r.id] !== undefined && { rfid: tags[r.id].trim() }),
   }))
   const signature = JSON.stringify([target.id, refs])
   const preview = review?.signature === signature ? review : null
   const visible = recipes.filter((r) => r.name.toLowerCase().includes(query.trim().toLowerCase()))
   function changeSelection(id: string) {
-    choose((prev) => (z ? [id] : prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+    choose((prev) =>
+      programMaker ? [id] : prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    )
     setReview(null)
     confirm(false)
     setError('')
   }
   async function submit() {
-    if (busy || !refs.length || (z && refs.length !== 1)) return
+    if (busy || !refs.length || (programMaker && refs.length !== 1)) return
     const commit = Boolean(preview)
-    if (commit && z && !confirmed) return
+    if (commit && programMaker && !confirmed) return
     setBusy(true)
     setError('')
     try {
-      if (z) {
+      if (programMaker) {
         const response = await api<ZPreview>(base + '/recipes', {
           method: 'POST',
           body: {
@@ -167,13 +193,16 @@ export function StockRecipeTransfer({
             <Button
               onClick={() => void submit()}
               disabled={
-                busy || !refs.length || (z && refs.length !== 1) || (z && !!preview && !confirmed)
+                busy ||
+                !refs.length ||
+                (programMaker && refs.length !== 1) ||
+                (programMaker && !!preview && !confirmed)
               }
             >
               {busy
                 ? 'Working…'
                 : preview
-                  ? z
+                  ? programMaker
                     ? 'Replace working recipe'
                     : 'Publish to brewer menu'
                   : refs.length > 1
@@ -188,7 +217,7 @@ export function StockRecipeTransfer({
       {sent ? (
         <>
           <p role="status">
-            {z
+            {programMaker
               ? 'Program Maker acknowledged the recipe. Review and start it at the Z’s dial.'
               : 'Published. Open the recipe menu on the brewer to fetch your selection.'}
           </p>
@@ -205,7 +234,7 @@ export function StockRecipeTransfer({
       ) : (
         <>
           <p>
-            {z
+            {programMaker
               ? 'The Z stores one working recipe. You’ll review the replacement before sending it.'
               : 'Publish recipes for this brewer to fetch from the Hub. Select and start one at its dial.'}
           </p>
@@ -223,8 +252,8 @@ export function StockRecipeTransfer({
                 {visible.map((r) => (
                   <label className="checkbox-row" key={r.id}>
                     <input
-                      type={z ? 'radio' : 'checkbox'}
-                      name={z ? 'stock-program' : undefined}
+                      type={programMaker ? 'radio' : 'checkbox'}
+                      name={programMaker ? 'stock-program' : undefined}
                       checked={ids.includes(r.id)}
                       disabled={busy}
                       onChange={() => changeSelection(r.id)}
@@ -242,7 +271,7 @@ export function StockRecipeTransfer({
               {recipes[0].name}
             </Button>
           )}
-          {!z &&
+          {picoMenu &&
             selected.map((r) => (
               <Field
                 key={r.id}
@@ -262,12 +291,16 @@ export function StockRecipeTransfer({
             ))}
           {preview?.items.map((item) => (
             <section key={item.recipe_id}>
-              <h3>{item.program?.name || item.program_name}</h3>
+              <h3>{item.program?.name || item.program_name || item.name}</h3>
               {item.program ? (
                 <ProgramTable program={item.program} model={target.model} />
               ) : (
                 <p>{item.step_count} program steps</p>
               )}
+              {item.start_water_ml != null && item.start_water_ml > 0 && (
+                <p>Starting water: {quantity(item.start_water_ml / 1000, 'L')}</p>
+              )}
+              <StockZDialLabels changes={item.label_changes} />
               <StockZTemperatureLimits limits={item.temperature_limits} />
               <TransferLoadingSheet
                 source={recipes.find((r) => r.id === item.recipe_id)}
@@ -277,7 +310,16 @@ export function StockRecipeTransfer({
               />
             </section>
           ))}
-          {z && preview && (
+          {preview &&
+            !programMaker &&
+            !picoMenu &&
+            !preview.items.some((item) => item.temperature_limits?.length) && (
+              <p className="help-text">
+                The Z may lower a heating target for the local boiling point and extend holds longer
+                than 10 minutes.
+              </p>
+            )}
+          {programMaker && preview && (
             <label className="checkbox-row">
               <input
                 type="checkbox"

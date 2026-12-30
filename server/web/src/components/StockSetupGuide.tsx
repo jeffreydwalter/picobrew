@@ -5,6 +5,7 @@ import type { MachineRecipe } from '../types'
 import { api, errorMessage } from '../lib/api'
 import { Button, ErrorBanner, Field, Loading, Modal } from './ui'
 import { usbLabel, usbModels, type USBAction } from './USBInstructions'
+import { StockZFactoryImages } from './StockZFactoryImages'
 
 interface Port {
   port: string
@@ -31,26 +32,28 @@ interface Discovery {
 }
 const actions: Record<USBAction, string> = {
   install: 'Install standalone firmware',
-  backup: 'Back up original firmware',
+  backup: 'Back up firmware',
   restore: 'Restore original firmware',
 }
 const active = (job: Job) => job.state === 'running' || job.state === 'waiting'
 
 export function StockSetupGuide({
   onClose,
-  model: restoreModel,
+  model: fixedModel,
+  operation,
   program,
   display: initialDisplay,
   deviceID,
 }: {
   onClose: () => void
   model?: string
+  operation?: USBAction
   program?: MachineRecipe
   display?: string
   deviceID?: string
 }) {
   const hub = useHub()
-  const lockedModel = program ? 'zymatic' : restoreModel
+  const lockedModel = program ? 'zymatic' : fixedModel
   const [file, setFile] = useState<File>()
   const [discovery, setDiscovery] = useState<Discovery>()
   const [refresh, setRefresh] = useState(0)
@@ -58,8 +61,9 @@ export function StockSetupGuide({
   const [port, setPort] = useState('')
   const [model, setModel] = useState(lockedModel || '')
   const [display, setDisplay] = useState(initialDisplay || '')
-  const [action, setAction] = useState<USBAction>(restoreModel ? 'restore' : 'install')
+  const [action, setAction] = useState<USBAction>(operation || (fixedModel ? 'restore' : 'install'))
   const [job, setJob] = useState<Job>()
+  const [factoryFiles, setFactoryFiles] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const dismissed = useRef('')
@@ -85,7 +89,10 @@ export function StockSetupGuide({
         if (
           result.job &&
           result.job.id !== dismissed.current &&
-          (active(result.job) || (!program && (!deviceID || result.job.device_id === deviceID)))
+          (active(result.job) ||
+            (!program &&
+              (!deviceID || result.job.device_id === deviceID) &&
+              (!operation || result.job.action === operation)))
         )
           setJob(result.job)
       })
@@ -96,7 +103,7 @@ export function StockSetupGuide({
         if (!controller.signal.aborted) setReading(false)
       })
     return () => controller.abort()
-  }, [refresh, lockedModel, deviceID, program])
+  }, [refresh, lockedModel, deviceID, program, operation])
   useEffect(() => {
     if (!job || !active(job) || busy) return
     const controller = new AbortController()
@@ -177,6 +184,7 @@ export function StockSetupGuide({
   const anotherDevice = Boolean(
     job &&
     ((deviceID && job.device_id !== deviceID) ||
+      (operation && job.action !== operation) ||
       (program &&
         (job.action !== 'install' ||
           job.model !== 'zymatic' ||
@@ -184,15 +192,16 @@ export function StockSetupGuide({
   )
   const paired =
     !anotherDevice && job?.state === 'complete' && job.action === 'install' && job.pairing_ready
+  if (factoryFiles) return <StockZFactoryImages onClose={() => setFactoryFiles(false)} />
   return (
     <Modal
-      title={restoreModel ? 'Restore original firmware' : 'USB setup and recovery'}
+      title={fixedModel ? actions[action] : 'USB setup and recovery'}
       onClose={onClose}
       actions={
         <Button variant="secondary" onClick={onClose}>
           {program
             ? 'Back to recipe preview'
-            : restoreModel
+            : fixedModel
               ? 'Back to machine firmware'
               : 'Back to Add machine'}
         </Button>
@@ -359,7 +368,7 @@ export function StockSetupGuide({
                     ? 'Returning to stock removes standalone Hub controls. Converting this machine again requires USB.'
                     : action === 'backup'
                       ? 'The Hub compares two reads and keeps your machine’s verified backup locally.'
-                      : 'The Hub verifies the original firmware before writing. Keep the machine connected through readback.'}
+                      : 'The Hub backs up the installed firmware before writing the update. Keep the machine connected through verification.'}
                 </p>
               )}
               {selectedModel && (
@@ -381,6 +390,11 @@ export function StockSetupGuide({
             {discovery.message || 'This Hub build does not include USB setup for this computer.'}
           </p>
         )
+      )}
+      {!job && (!selectedModel || selectedModel === 'z-series') && (
+        <Button variant="secondary" onClick={() => setFactoryFiles(true)}>
+          Z factory firmware files
+        </Button>
       )}
     </Modal>
   )

@@ -23,6 +23,34 @@ from test_pico_flash_install import FakeInstallUSB, fixture_images, PassthroughR
 
 
 class ServiceTests(unittest.TestCase):
+    def test_standalone_backup_preserves_current_flash_without_an_oem_archive(self):
+        install = service.install
+        for model, display in (("pico-s", ""), ("pico-pro", ""),
+                               ("pico-c", "ssd1309"), ("pico-c", "ssd1325")):
+            with self.subTest(model=model, display=display), tempfile.TemporaryDirectory() as tmp:
+                data = Path(tmp)
+                directory = (install.C_FIRMWARE / "standalone" / model / display if display
+                             else install.RECOVERY_FILE.parent / model)
+                files = fixture_images()
+                files[install.APP_NAME] = (directory / f"{model}-standalone.bin").read_bytes()
+                files["sys/uid.txt"] = b"ab" * 16
+                files[install.KEY_NAME] = b"aa" * 32 + b"\n"
+                device = FakeInstallUSB(files)
+                messages = []
+                with mock.patch.object(service, "_transport", return_value=device), \
+                     mock.patch.object(service.backup, "QueuedUSBReceive", PassthroughReceive), \
+                     mock.patch.object(cc.time, "sleep"), mock.patch.object(cc.log, "disabled", True), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    service.run("backup", model, "test", display, data, messages.append,
+                                messages.append, expected_uid="ab" * 16)
+                capture, = (data / "usb-stock" / "cc3200").glob("session-*/flash.bin")
+                self.assertEqual(service.private.read_regular(capture, install.BACKUP_SIZE, private=True),
+                                 device.flash)
+                self.assertIn(str(capture.relative_to(data)), messages[-1])
+                self.assertNotIn(files[install.KEY_NAME].decode().strip(), str(messages))
+                self.assertFalse((data / "stock-firmware").exists())
+                self.assertFalse(device.mutations)
+
     def test_com_selection_is_revalidated_and_never_requires_winusb(self):
         from serial.tools import list_ports
         def port(path, uid):

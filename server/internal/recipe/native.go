@@ -88,7 +88,7 @@ func validateNativeLibrary(r domain.Recipe) error {
 		if r.Kind != "native-program" || r.SourceModel != "z" || len(p.Steps) != 0 || p.ZProgram.Name != p.Name {
 			return errors.New("a Z Program Maker program requires a matching Z record and one original schedule")
 		}
-		return p.ZProgram.Validate()
+		return p.ZProgram.ValidateLabelLimit(domain.ExtendedZLabelBytes)
 	}
 	if len(p.Steps) < 1 || len(p.Steps) > 256 {
 		return errors.New("native program requires 1–256 source steps")

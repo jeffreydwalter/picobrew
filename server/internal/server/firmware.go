@@ -318,7 +318,11 @@ func (s *Server) ensureFirmwareCache() error {
 
 // The cache lock covers metadata and bytes together within this Hub process.
 func (s *Server) listFirmwarePackages() ([]firmware.Package, error) {
-	rows, err := s.db.List(firmwareRecordKind)
+	return s.listFirmwareRecords(firmwareRecordKind)
+}
+
+func (s *Server) listFirmwareRecords(kind string) ([]firmware.Package, error) {
+	rows, err := s.db.List(kind)
 	if err != nil {
 		return nil, err
 	}
@@ -362,7 +366,15 @@ func (s *Server) readFirmwareArchive(id string) ([]byte, error) {
 // Caller holds the cache publication lock. Publish complete bytes atomically,
 // then read them back through the same private-file checks used for downloads.
 func (s *Server) publishFirmwareArchive(id string, archive []byte) error {
-	staging := filepath.Join(s.firmwareCacheDir(), ".incoming-"+randomID())
+	if err := writeFirmwareArchive(s.firmwareCacheDir(), id, archive); err != nil {
+		return err
+	}
+	_, err := s.readFirmwareArchive(id)
+	return err
+}
+
+func writeFirmwareArchive(dir, id string, archive []byte) error {
+	staging := filepath.Join(dir, ".incoming-"+randomID())
 	defer os.Remove(staging)
 	file, err := privatefs.OpenFile(staging, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if err != nil {
@@ -377,12 +389,8 @@ func (s *Server) publishFirmwareArchive(id string, archive []byte) error {
 		err = closeErr
 	}
 	if err == nil {
-		err = os.Rename(staging, filepath.Join(s.firmwareCacheDir(), id+".zip"))
+		err = os.Rename(staging, filepath.Join(dir, id+".zip"))
 	}
-	if err != nil {
-		return err
-	}
-	_, err = s.readFirmwareArchive(id)
 	return err
 }
 
@@ -608,6 +616,23 @@ func (s *Server) machineFirmware(w http.ResponseWriter, r *http.Request) {
 			out.USBRestoreTarget = &firmware.USBRestoreTarget{Model: restoreModel, UID: pin.UID}
 		}
 	}
+	var backup firmware.BackupReceipt
+	if _, err := s.db.Get(deviceBackupKind, out.DeviceID, &backup); err == nil {
+		matches := out.DeviceUID != "" && out.DeviceUID == backup.UID
+		if out.DeviceUID == "" {
+			matches, err = s.savedFirmwareIdentity(out.DeviceID, backup.UID)
+			if err != nil {
+				s.storeError(w, err)
+				return
+			}
+		}
+		if matches {
+			out.LastBackup = &backup
+		}
+	} else if !errors.Is(err, store.ErrNotFound) {
+		s.storeError(w, err)
+		return
+	}
 	var receipt firmware.InstallReceipt
 	if _, err := s.db.Get("firmware-install", out.DeviceID, &receipt); err == nil {
 		if receipt.State == "running" && !active {
@@ -701,9 +726,7 @@ func (s *Server) machineFirmware(w http.ResponseWriter, r *http.Request) {
 			s.firmwareError(w, err)
 			return
 		}
-		s.firmwareMu.Lock()
-		packages, err := s.listFirmwarePackages()
-		s.firmwareMu.Unlock()
+		packages, err := s.firmwareChoices()
 		if err != nil {
 			s.firmwareError(w, err)
 			return

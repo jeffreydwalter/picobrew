@@ -19,6 +19,29 @@ Hub USB setup can provision an individually identified Z-series module with prot
 
 A provisioned module advertises `esp32-factory-v1`. From the machine’s Firmware panel, an idle module can restart into recovery, accept a matching application, read it back, and select it for boot. Recovery uses the existing device key and selected network interface. The factory receiver keeps the heater and pumps off. Earlier receivers support Wi-Fi only. The 4 MiB layout reserves 896 KiB for recovery, 1,668 KiB for the application and 1,468 KiB for SPIFFS. USB recovery and OTA still require operating trials on physical hardware.
 
+### First installation on factory firmware
+
+The factory Z update client fetches one ESP32 application. Its next OTA slot
+and boot selection have already changed by the time that application starts.
+A backup exported by a first-run wireless installer would therefore miss the
+previous contents of the overwritten flash sectors. The archived 0.0.116
+and 0.0.119 files contain only the applications. The Z119 receiver has been
+reconstructed and tested against its original instructions. The 0.0.116
+archive contains the factory update client, but its installed partition table
+and the physical service connector still need identification on a real Z1.
+[OEM update receiver](../reverse-engineered/analysis/http-download.md) ·
+[SDK slot selection, erase and activation](https://github.com/espressif/arduino-esp32/blob/9a7946e6859130146e56231c27a4aa177d9175a1/libraries/Update/src/Updater.cpp#L113-L238)
+
+Restoring the exact pre-update ESP32 flash requires a verified capture taken
+**before** the first update, including a factory-to-factory update. Rebuilding
+the protected recovery layout can also require erasing the ESP32’s single
+partition-table sector. A loss of power then can leave the bootloader unable
+to find either application. Qualifying a wireless migration would require a
+layout that remains bootable throughout the change, a verified original, and
+interrupt-and-recover trials on matching hardware. The Hub currently offers
+the standalone initial installation only through its qualified USB procedure.
+[USB capture and restoration](../../common/docs/esp-usb.md#what-is-saved)
+
 ## Implemented local operation
 
 See the [OEM feature comparison](oem-parity.md) for Program Maker, native state capture, the two sous vide programs and original kit support.
@@ -278,3 +301,33 @@ controller uses the production image embedded in stock 0.0.119. At startup
 the controller owner checks its version and may update it via I²C. The ESP
 backup does not contain a readback of auxiliary MSP flash. See the
 [MSP reconstruction](../reverse-engineered/analysis/msp-protocol.md).
+
+### Inspect a saved Z USB backup
+
+To help identify the layout on a stock 0.0.116 or 0.0.119 module, keep the
+Hub's verified `original.zip` on the owner's computer. From the repository
+root, run the following command under the account that owns the backup. On
+Windows, use `py -3` in place of `python3`. The tool uses Python's standard
+library and runs with the brewer disconnected.
+
+```sh
+python3 firmware/z-series/modified/tools/inspect_usb_backup.py "/path/to/original.zip"
+```
+
+The shareable JSON lists the OEM version, flash capacity, partition offsets
+and sizes, selected application, and whether the packaged recovery layout
+requires a partition-table change. For each OTA app slot, it reports whether
+the slot has space for the archived OEM 0.0.119 image. It flags populated bytes
+beyond a recognized application because their purpose is unknown. The tool
+checks the archive against the saved identity and OEM application hashes, compares
+the bootloader with the release and exercises migration of the board settings
+and files in memory. A `false` storage check needs review. A `null` filesystem
+check means the source partitions could not be mapped unambiguously.
+Share the JSON only. Device identifiers, full-flash hashes, partition names,
+file contents, keys and credentials stay on the owner's computer.
+
+These results describe the saved ESP flash. The tool cannot confirm the live
+unit's identity, its separate MSP controller state, a successful first boot,
+or recovery after a power cut. The USB installer still requires identified
+0.0.119 and its own live checks. A successful storage inspection of 0.0.116
+does not enable installation.

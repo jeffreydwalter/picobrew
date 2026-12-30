@@ -113,3 +113,33 @@ it('shows the source coffee settings before opening the receiving Z’s program 
     String(url).endsWith('/Z2/brew-invite/a123/respond') && v?.body === '{"accept":true}'
   )).toBe(true))
 })
+
+it('shows the dial labels while reviewing a stock Z group invitation', async () => {
+  const invite = {
+    id: 'brew-z2',
+    action: 'brew',
+    group_name: 'Brew day',
+    source_name: 'Z1',
+    target_device_id: 'stock-z:z2',
+    stock_z_name: 'Z2',
+    stock_z_url: 'http://192.168.20.36',
+    recipe_name: 'Pale ale',
+    state: 'pending',
+    expires_at: new Date(Date.now() + 100000).toISOString(),
+    stock_z_review: {
+      label_changes: [
+        { source: 'Summer garden pale ale', label: 'Summer garden pale' },
+        { source: 'Single Step Infusion Mash', label: 'Mash', step: 1 },
+      ],
+    },
+  }
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ invites: [invite] })))
+  mount(createElement(BrewInvitations, { devices }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Review replacement' }))
+  expect(
+    screen.getByText('Recipe name · “Summer garden pale ale” appears as “Summer garden pale”')
+  ).toBeTruthy()
+  expect(screen.getByText('Step 1 · “Single Step Infusion Mash” appears as “Mash”')).toBeTruthy()
+  const replace = screen.getByRole('button', { name: 'Replace working recipe' }) as HTMLButtonElement
+  expect(replace.disabled).toBe(true)
+})

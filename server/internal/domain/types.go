@@ -125,6 +125,7 @@ type Capabilities struct {
 	ZCloudProgramV1         bool                     `json:"z_cloud_program_v1,omitempty"`
 	ZProgramMaker           bool                     `json:"z_program_maker,omitempty"`
 	ZProgramStepCapacity    int                      `json:"z_program_step_capacity,omitempty"`
+	ZProgramLabelBytes      int                      `json:"z_program_label_bytes,omitempty"`
 	OTAProtocol             string                   `json:"ota_protocol,omitempty"`
 	HubOTAV1                bool                     `json:"hub_ota_v1,omitempty"`
 	APIVersion              int                      `json:"api_version"`

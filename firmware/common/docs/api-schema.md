@@ -144,8 +144,11 @@ to use `name` and `steps`. A stored program starts through the usual brew
 command and machine preparation prompts.
 
 The program has `Name`, `IsBeer`, `UsePicoPakMode`, `Steps` and optionally
-`IsMetric` for display. Program and step names take 1–20 printable ASCII
-characters. Discovery and the recipe list report `z_program_step_capacity` for
+`IsMetric` for display. Discovery and the recipe list report
+`z_program_label_bytes: 31` on standalone Z builds with extended dial names.
+Program and step names accept 1–31 printable ASCII characters on those builds.
+Use the original 20-character limit when the field is absent.
+Discovery and the recipe list report `z_program_step_capacity` for
 Program Maker files. Updated Z brewers accept 20 steps. For earlier firmware,
 use `step_capacity` (15). Other recipe formats retain that 15-step limit.
 For active steps, `StepType`

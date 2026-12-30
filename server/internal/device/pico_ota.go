@@ -67,13 +67,17 @@ func awaitBoot(ctx context.Context, observe func(context.Context) bool) error {
 	}
 }
 
+// Flash readbacks can take longer than the ordinary polling deadline.
+func (p *pico) firmwareTransport() *pico {
+	return &pico{base: p.base, key: p.key, client: &http.Client{Transport: p.client.Transport, CheckRedirect: p.client.CheckRedirect, Timeout: 30 * time.Second}}
+}
+
 func (p *pico) InstallFirmware(ctx context.Context, uid string, pkg firmware.UpdatePayload, previousStage string, checkpoint func(string) error) error {
 	if err := p.lock(ctx); err != nil {
 		return err
 	}
 	defer p.unlock()
-	// Long flash readbacks need more time than the usual polling deadline.
-	remote := &pico{base: p.base, key: p.key, client: &http.Client{Transport: p.client.Transport, CheckRedirect: p.client.CheckRedirect, Timeout: 30 * time.Second}}
+	remote := p.firmwareTransport()
 	if pkg.OTAProtocol != "" {
 		return remote.installESP(ctx, uid, pkg, previousStage, checkpoint)
 	}
@@ -105,6 +109,11 @@ func (p *pico) InstallFirmware(ctx context.Context, uid string, pkg firmware.Upd
 			}
 			if caps.FirmwareVersion == pkg.FirmwareVersion {
 				return &Error{StatusCode: 409, Code: "firmware_already_installed", Message: "This firmware version is already installed on the brewer"}
+			}
+			if saved := pkg.BackupImage; saved != nil {
+				if err := remote.checkCCBackup(ctx, before, caps.FirmwareVersion, *saved); err != nil {
+					return err
+				}
 			}
 			if err := checkpoint("entering"); err != nil {
 				return err

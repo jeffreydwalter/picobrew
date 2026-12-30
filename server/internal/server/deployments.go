@@ -141,6 +141,11 @@ func recipeCapabilityIssue(caps domain.Capabilities, recipe domain.MachineRecipe
 	case hasZeroMinuteSteps(recipe) && !caps.ZeroMinuteSteps:
 		return "Update the machine firmware to support zero-minute heating steps"
 	}
+	if recipe.ZProgram != nil {
+		if err := recipe.ZProgram.ValidateLabelLimit(caps.ZProgramLabelLimit()); err != nil {
+			return err.Error()
+		}
+	}
 	return ""
 }
 
@@ -230,7 +235,7 @@ func (s *Server) planDeployment(w http.ResponseWriter, r *http.Request) {
 			item.Reason = "Recipe changed; reload its current revision"
 		} else {
 			item.Name = source.Name
-			adapted, err := recipe.Translate(source, profile, selection.BatchLiters)
+			adapted, err := recipe.TranslateForDevice(source, profile, selection.BatchLiters, caps)
 			if err != nil {
 				item.Reason = safeMessage(err.Error())
 			} else if !adapted.CanDeploy || adapted.MachineRecipe == nil {
@@ -380,7 +385,7 @@ func (s *Server) executeDeployment(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, 409, "preview_changed", "This preview was made by an earlier Hub version. Prepare the transfer again.")
 			return
 		}
-		adapted, err := recipe.Translate(source, profile, *item.RequestedBatchLiters)
+		adapted, err := recipe.TranslateForDevice(source, profile, *item.RequestedBatchLiters, caps)
 		if err != nil || !adapted.CanDeploy || !reflect.DeepEqual(adapted.MachineRecipe, item.Native) || adapted.Recipe.BatchLiters != item.BatchLiters {
 			s.fail(w, 409, "preview_changed", "The brewing program or estimated yield for "+item.Name+" has changed. Prepare a new preview before sending.")
 			return

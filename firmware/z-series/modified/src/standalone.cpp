@@ -187,7 +187,8 @@ bool Adapter::bind(Ports ports,api::Engine& engine){
     head_.flow.services.perform=[](void* p,const HeadAction& action){auto& s=*static_cast<Adapter*>(p);
         if(action.effect==HeadEffect::HomeScreen)return s.show_home();
         if(action.effect==HeadEffect::NetworkRequired)return s.show_network();
-        return s.original_head_.perform(s.original_head_.context,action);};
+        if(!s.original_head_.perform(s.original_head_.context,action))return false;
+        return action.effect!=HeadEffect::ScreensTick || s.scroll_brew_label(action.argument);};
     head_.core.services.context=this;head_.core.services.millis=core_.core.services.millis;
     head_.core.services.assertion=[](void* p,std::uint32_t line){auto& s=*static_cast<Adapter*>(p);return s.original_head_core_.assertion(s.original_head_core_.context,line);};
     head_.core.services.perform=[](void* p,const HeadCoreAction& action,std::uint32_t& result){auto& s=*static_cast<Adapter*>(p);
@@ -198,6 +199,71 @@ bool Adapter::bind(Ports ports,api::Engine& engine){
     head_.ui.services.assertion=[](void* p,std::uint32_t line){auto& s=*static_cast<Adapter*>(p);return s.original_ui_.assertion(s.original_ui_.context,line);};
     head_.ui.services.perform=[](void* p,const HeadUiAction& action){return static_cast<Adapter*>(p)->handle_ui(action);};
     bound_=true;return true;
+}
+
+// The recovered menu scrolls its highlighted recipe. During brewing the
+// recipe and current-step slides use a separate, fixed-width text renderer.
+bool Adapter::scroll_brew_label(std::uint32_t now){
+    auto& screen=head_.screens;
+    if(page_==Page::Recipes && screen.menu.selection.enabled && screen.menu.state.marquee.active){
+        label_page_=0;
+        if(!screen.painter.dirty)return true;
+        const auto& m=screen.menu.state.marquee;
+        // The recovered menu puts the eight font rows at y=0 but crops from
+        // y=7. Paint the selected recipe from the actual glyphs, using the
+        // pixel offset advanced by the original menu timer.
+        const DisplayBitmap glyphs{512,8,256,{0,0,511,7},m.pixels.data(),m.pixels.size()};
+        const auto x=static_cast<std::int32_t>(m.source_x ? m.source_x-1 : 0);
+        const DisplayRect window{x,0,x+static_cast<std::int32_t>(m.width)-1,7};
+        return display_bitmap(screen.display,m.point,glyphs,window,true)==DisplayResult::Ok;
+    }
+    const auto& slide=screen.slideshow;
+    const auto& selection=slide.encoder;
+    if(!selection.enabled || selection.selected>=selection.count ||
+       selection.selected>=slide.entries.size()){
+        label_page_=0;
+        return true;
+    }
+    const auto& entry=slide.entries[selection.selected];
+    const char* label=entry.type==1 ? slide.observed.session.name.data() :
+                      entry.type==7 ? slide.observed.runtime.step_name : nullptr;
+    const auto& body=slide.body_rect;
+    DisplayRect row{body.left+2,body.top+2,body.right-2,body.bottom-2};
+    const unsigned columns=display_rect_width(row)/6;
+    const auto length=label ? strnlen(label,sizeof scrolling_label_) : 0;
+    // Standalone recipes use printable ASCII. Preserve the native renderer
+    // for translated OEM text, so a window never splits a multibyte glyph.
+    if(!label || !columns || columns>21 || length<=columns || length==sizeof scrolling_label_ ||
+       !std::all_of(label,label+length,[](char c){return c>=32 && c<=126;})){
+        const bool restore=label_page_ && label_page_==entry.type;
+        label_page_=0;
+        return !restore || screen.slideshow.draw(entry.type,entry.counter)==HeadWidgetResult::Ok;
+    }
+    const bool changed=label_page_!=entry.type || std::strcmp(label,scrolling_label_)!=0;
+    if(changed){
+        std::memcpy(scrolling_label_,label,length+1);
+        label_page_=entry.type;
+        label_start_=now;
+    }
+    // Dwell at both ends. Elapsed unsigned time also works across millis wrap.
+    constexpr unsigned dwell=700, advance=160;
+    const unsigned last=static_cast<unsigned>(length)-columns;
+    const unsigned phase=(now-label_start_)%(2*dwell+last*advance);
+    const unsigned offset=phase<dwell ? 0 : std::min(last,1u+(phase-dwell)/advance);
+    if(!changed && offset==label_offset_ && !screen.painter.dirty)return true;
+    label_offset_=offset;
+    char visible[22];
+    std::memcpy(visible,label+offset,columns);
+    visible[columns]=0;
+    // The OEM centers a lone title; when a substep or time is present,
+    // only the first line belongs to the step. Leave those other rows intact.
+    if(entry.type==1 || !entry.lines.count)row.top+=(display_rect_height(row)-8)/2;
+    row.bottom=row.top+7;
+    HeadPresentation output(screen.painter);
+    if(output.rectangle(row,0)!=HeadWidgetResult::Ok ||
+       output.text(row,DisplayFontId::Font6x8,visible)!=HeadWidgetResult::Ok)return false;
+    screen.painter.dirty=true;
+    return true;
 }
 bool Adapter::begin(){
     if(!bound_||!head_.initialized)return false;

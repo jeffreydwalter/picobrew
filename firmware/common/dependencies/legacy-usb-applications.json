@@ -167,6 +167,20 @@
           "binary_sha256": "58ca6f6f86009b2cac4c6856c5e133bad43cfeed104c6e04211e390136d9aa89"
         }
       ]
+    },
+    {
+      "version": "1.0.0",
+      "archive_sha256": "898a6a08d2108525a28cbe8a901552340886c706574e04e0f31fbbd9b455a76a",
+      "banks": [
+        {
+          "binary_bytes": 400880,
+          "binary_sha256": "7b6f1b59528c68405cbd9655bb9da66eecac73864c31ab1aba7cae09bbb3cb98"
+        },
+        {
+          "binary_bytes": 400880,
+          "binary_sha256": "3865cd57832b6b69b3c0f69b8cfc40bb6f7ea5c2ab27a1a0baa8d71ff0f738c1"
+        }
+      ]
     }
   ]
 }

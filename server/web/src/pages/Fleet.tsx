@@ -49,7 +49,7 @@ export default function Fleet({
   const hub = useHub()
   const { devices, brews, unit, navigate, loading } = hub
   const stock = useStockBrewerFleet(!hub.session.demo)
-  const stockCount = stock.picos.length + stock.zs.length
+  const stockCount = stock.picos.length + stock.zs.length + stock.syncModules.length
   const [editing, setEditing] = useState<Device | 'new' | null>(addMachine ? 'new' : null)
   const updates = useResource<FirmwareUpdates>(
     devices.some((d) => d.adapter === 'pico-standalone') ? '/firmware/updates' : null,

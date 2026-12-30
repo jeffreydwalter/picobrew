@@ -1,8 +1,12 @@
 # Firmware packages in PicoBrew Hub
 
-Open a machine's **Firmware** view to see wireless update versions for its exact model. Choose a version and click **Install**. The Hub fetches the selected archive, validates it and saves it for reuse. **Download** saves that version to your computer. You can downgrade to an earlier compatible OTA release. The running version is marked **Already installed**.
+Open the machine’s **Firmware** view. On an idle machine with supported wireless recovery, **Back up firmware** saves the current application package on the Hub without starting an update. To upgrade, select the target version and choose **Back up and install**. The Hub validates the target package and verifies a backup of the outgoing firmware before it starts writing. If it cannot verify the backup, the update stops before the first write.
 
-A package with the running version stays marked **Already installed**, even if its build or upload differs. If an update was interrupted, **Resume** continues that update using its original package.
+For a wireless backup, the Hub looks for a matching package in its saved files and then its release catalog. It verifies the running application’s size and SHA-256. On Pico S, Pro and C it also matches the five files serving the machine’s website. On PicoFerm it checks the active bank and its bootstrap. The Hub keeps the verified ZIP under `firmware-backups/<archive_sha256>.zip` in its data directory. Choose **Download backup** to copy the most recent backup for that machine to your computer. **Download** in the version picker copies the selected release. A compatible retained backup also appears in the version picker and can be installed from the Hub when the release source is offline.
+
+For a private capture of the machine’s flash, use **Back up firmware via USB** when offered or open **Add machine → USB setup and recovery → Back up firmware**. On a registered machine using USB for its upgrade, choose **Back up and install via USB** to open the installer for that machine. The [USB procedures](#usb-setup-backup-and-stock-restoration) describe what each model can capture and restore.
+
+A package with the running version stays marked **Already installed**, even if its build or upload differs. If an update was interrupted, **Resume update** continues that update using its original package.
 
 To update a PicoFerm from one 1.0.0 build to another, connect it by USB to the Hub that holds its original backup and device key. Open **Brewery → Add machine → USB setup and recovery**, select **PicoFerm**, and choose **Install standalone firmware**. The PicoFerm’s Wi-Fi updater accepts changes in version number. The Hub saves and verifies the live flash, updates the inactive bank and preserves the previous bank, pairing and recorded history. An unrecognized layout stops the operation. [PicoFerm USB procedure](../../firmware/picoferm/modified/dual-bank-updates.md#installing-over-wi-fi) Zymatic firmware updates also use USB.
 
@@ -10,7 +14,7 @@ To update a PicoFerm from one 1.0.0 build to another, connect it by USB to the H
 
 **Settings → Firmware** contains the GitHub repository and optional branch, tag, or commit. The default is `jeffreydwalter/picobrew` on its default branch. A compatible source publishes `firmware/releases.json`. The Hub pins that catalog and its archives to the same Git commit. Each entry also records the build's source revision. A manual **Check for Updates** in the machine view refreshes the metadata immediately.
 
-While physical devices are registered, the Hub checks daily. The Brewery page displays a notice when a newer release is available or when the public 1.0.0 release replaces a recognized development build. Failed checks preserve the previous catalog and retry after an hour. A successful check downloads only metadata. Device keys and registered machine identifiers stay on the Hub.
+While physical devices are registered, the Hub checks daily. The Brewery page displays a notice when a newer release is available or when the public 1.0.0 release replaces a recognized development build. Failed checks preserve the previous catalog and retry after an hour. Both daily checks and **Check for Updates** download only catalog metadata. Firmware backups run when you request one or start an upgrade. Device keys and registered machine identifiers stay on the Hub.
 
 The public 1.0.0 catalog has seven wireless packages covering Pico S, Pico Pro, both Pico C displays, generic Z modules, PicoStill, and PicoFerm. The picker filters them for the selected machine. Pico C recovery checks the application's display marker, and the Z and accessory packages specify their recovery protocol. The Hub checks the connected device’s identity, protocol and flash layout before transfer. Both Zymatic 1.0.0 builds are provisioned over USB with the owner’s key. [USB setup and stock restoration](#usb-setup-backup-and-stock-restoration)
 
@@ -89,15 +93,19 @@ match compares declared package and machine model information.
 
 ## Installation
 
-An idle, connected Pico S, Pico Pro, or Pico C with provisioned Hub recovery and standalone firmware advertising `hub_ota_v1` can install a matching protocol-1 package. Open the machine's **Firmware** view and choose a version and click **Install**. For Pico C, USB setup installs recovery for the specific SSD1325 or SSD1309 display. Record the independently verified display controller on the paired brewer’s Firmware page. The application, recovery, and package must all match that variant. Installation is available on a normally started Hub. The Hub verifies the brewer's identity before transfer and confirms the installed image and version after restart. The firmware view reports interrupted or unconfirmed updates and offers an explicit retry for the same package.
+An idle, connected Pico S, Pico Pro, or Pico C with provisioned Hub recovery and standalone firmware advertising `hub_ota_v1` can install a matching protocol-1 package. Open the machine’s **Firmware** view, choose a version and select **Back up and install**. For Pico C, USB setup installs recovery for the specific SSD1325 or SSD1309 display. Record the independently verified display controller on the paired brewer’s Firmware page. The application, recovery, and package must all match that variant. Installation is available on a normally started Hub. The Hub verifies the brewer's identity before transfer and confirms the installed image and version after restart. The firmware view reports interrupted or unconfirmed updates and offers an explicit retry for the same package.
 
 ### Restore the original Pico S/Pro firmware over Wi-Fi
 
 Open the machine’s **Firmware → Restore original firmware over Wi-Fi**. The Hub offers this action on an idle, paired brewer that reports `stock_restore_ota_v1` and matches the recorded original S/Pro flash profile. If an earlier development build lacks this feature, first install the current standalone release over Wi-Fi on the eligible brewer. Keep it powered on throughout the restore.
 
-The Hub asks you to acknowledge the loss of standalone controls and wireless updates, then confirm the restore. It prefers this brewer’s saved original. If needed, it obtains and verifies the two pinned OEM images from GitHub. A temporary installer runs in a third flash slot, so it can independently write and read back both the original **0.1.34 application** and **0.0.3 recovery**. It preserves the loader, network settings and brewer identity.
+The Hub asks you to acknowledge the loss of standalone controls and wireless updates, then confirm the restore. Before starting a new restore, it backs up the outgoing standalone package. For the factory images it prefers this brewer’s saved original. If needed, it obtains and verifies the two pinned OEM images from GitHub. A temporary installer runs in a third flash slot, so it can independently write and read back both the original **0.1.34 application** and **0.0.3 recovery**. It preserves the loader, network settings and brewer identity.
 
 After restart, check the brewer’s display. Choose **I see the original PicoBrew startup screen** to record your observation when prompted. If the final acknowledgement was interrupted, the receipt distinguishes what you saw from the last step the Hub verified. If power or Wi-Fi dropped during boot selection after both images were verified, the receipt records that you saw stock startup and that the Hub could not verify the boot selection. An acknowledged boot selection is recorded separately. The original application cannot confirm startup to the Hub. Returning to custom firmware requires USB. Other brewers can use the USB procedure below. The wireless path has been exercised against simulated storage, the original loader and compiled ARM code. Physical restore and power-interruption trials are still pending.
+
+A Z module still on factory 0.0.116 can check for an owner-approved OEM 0.0.119 image through its factory service connection. See [stock Z recipe sync and factory updates](stock-brewers.md#z-recipe-sync-and-factory-updates) for requirements and how to preserve the original 0.0.116 flash. A provisioned standalone Z uses its own recovery for subsequent updates.
+
+To keep a copy of the original Z application without connecting the brewer, choose **Add machine → USB setup and recovery → Z factory firmware files → Save on Hub**. Both 0.0.116 and 0.0.119 are available. Choose **Download copy** to save the verified file on the browser computer or a removable drive. For an exact restore of an individual ESP32, keep the separate USB backup described below.
 
 ### USB setup, backup and stock restoration
 
@@ -186,8 +194,10 @@ executes code from a package.
 | POST | `/api/v1/firmware/packages` | Upload a ZIP as multipart field `file` |
 | GET / DELETE | `/api/v1/firmware/packages/{packageID}` | Read metadata or remove a package |
 | GET | `/api/v1/firmware/packages/{packageID}/download` | Download the cached ZIP after checking its hash |
+| GET | `/api/v1/firmware/backups/{packageID}/download` | Download a saved wireless firmware backup by archive SHA-256 |
 | GET | `/api/v1/devices/{id}/firmware` | Read compatible OTA packages, USB and wireless stock restore availability, and the last restoration receipt |
-| POST | `/api/v1/devices/{id}/firmware/install` | Confirm the package and brewer with `package_id`, `device_uid` and `confirm: true`. HTTP 202 starts a tracked update. |
+| POST | `/api/v1/devices/{id}/firmware/backup` | Supply `device_uid` to save a verified package matching the running application. |
+| POST | `/api/v1/devices/{id}/firmware/install` | Confirm the package and brewer with `package_id`, `device_uid` and `confirm: true`. HTTP 202 starts a tracked update that verifies the outgoing backup before writing. |
 | POST | `/api/v1/devices/{id}/firmware/restore-stock` | Start or resume the wireless stock restore with `device_uid`, `acknowledge_loss_of_hub: true` and `confirm_restore: true`. Returns HTTP 202. |
 | POST | `/api/v1/devices/{id}/firmware/stock-started` | Record the owner's observation of the stock startup screen with `device_uid` and the restoration receipt’s `started` timestamp. Requires verified application and recovery images and a boot selection attempt. A lost selection acknowledgment produces `owner_reported`. A verified selection produces `owner_confirmed`. |
 

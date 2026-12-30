@@ -360,12 +360,12 @@ func ValidateCapacity(r domain.Recipe, profile domain.Profile) error {
 // A valid ingredient plan remains available when native compilation is blocked;
 // deployment always requires CanDeploy and a non-nil MachineRecipe.
 func Adapt(r domain.Recipe, profile domain.Profile, batchLiters float64) (domain.Adapted, error) {
-	plan, err := adapt(r, profile, batchLiters, false)
+	plan, err := adapt(r, profile, batchLiters, false, domain.Capabilities{})
 	applyProgramBlocker(&plan)
 	return plan, err
 }
 
-func adapt(r domain.Recipe, profile domain.Profile, batchLiters float64, planning bool) (domain.Adapted, error) {
+func adapt(r domain.Recipe, profile domain.Profile, batchLiters float64, planning bool, caps domain.Capabilities) (domain.Adapted, error) {
 	if err := Validate(r); err != nil {
 		return domain.Adapted{}, err
 	}
@@ -458,7 +458,7 @@ func adapt(r domain.Recipe, profile domain.Profile, batchLiters float64, plannin
 		}
 		return plan, nil
 	}
-	plan.MachineRecipe, plan.DeploymentBlockers = compileMachineRecipe(r, &plan.Warnings)
+	plan.MachineRecipe, plan.DeploymentBlockers = compileMachineRecipe(r, &plan.Warnings, caps)
 	plan.CanDeploy = plan.MachineRecipe != nil && len(plan.DeploymentBlockers) == 0
 	return plan, nil
 }
@@ -466,7 +466,7 @@ func adapt(r domain.Recipe, profile domain.Profile, batchLiters float64, plannin
 // compileMachineRecipe is the single canonical-to-native conversion boundary.
 // Missing routes and unsupported instructions are reported without discarding
 // the ingredient plan. No partial machine program is returned on failure.
-func compileMachineRecipe(r domain.Recipe, warnings *[]string) (*domain.MachineRecipe, []string) {
+func compileMachineRecipe(r domain.Recipe, warnings *[]string, caps domain.Capabilities) (*domain.MachineRecipe, []string) {
 	if len(r.Steps) > 15 {
 		return nil, []string{"Standalone firmware accepts at most 15 steps."}
 	}
@@ -483,6 +483,24 @@ func compileMachineRecipe(r domain.Recipe, warnings *[]string) (*domain.MachineR
 		*warnings = append(*warnings, "Native recipe ID is "+machine.ID+" because firmware IDs allow only 1–20 ASCII letters, digits, '_' or '-'.")
 	}
 	machine.Name = label(r.Name, 31, "Recipe", warnings)
+	// The plain standalone record holds 21-byte step names. The extended Z
+	// record uses the same local program compiler, but accepts up to 31.
+	// Keep the ordinary format if a target cannot fit the Program Maker
+	// Celsius range, so a display label never changes brewing instructions.
+	labelLimit := 21
+	if limit := caps.ZProgramLabelLimit(); limit > labelLimit {
+		needsExtended, representable := false, true
+		for _, step := range r.Steps {
+			needsExtended = needsExtended || len(step.Name) > labelLimit
+			targetF := math.Round(step.TargetC*9/5 + 32)
+			if step.TargetC != 0 && (targetF-32)/1.8 > 98 {
+				representable = false
+			}
+		}
+		if needsExtended && representable {
+			labelLimit = limit
+		}
+	}
 	for i, step := range r.Steps {
 		if step.InfuseLiters > 0 || step.RampMinutes > 0 || step.Type != "" && !strings.EqualFold(strings.TrimSpace(step.Type), "Temperature") {
 			blockers = append(blockers, fmt.Sprintf("Step %d has infusion, decoction or timed-ramp instructions with no verified native mapping; prepare an explicit machine program first.", i+1))
@@ -507,10 +525,23 @@ func compileMachineRecipe(r domain.Recipe, warnings *[]string) (*domain.MachineR
 				*warnings = append(*warnings, fmt.Sprintf("Step %d temperature rounds from %.3fC to %dF for the firmware integer target.", i+1, step.TargetC, target))
 			}
 		}
-		machine.Steps = append(machine.Steps, domain.MachineStep{Name: label(step.Name, 21, fmt.Sprintf("Step %d", i+1), warnings), Location: step.Location, TargetF: target, Minutes: step.Minutes, DrainMinutes: step.DrainMinutes})
+		machine.Steps = append(machine.Steps, domain.MachineStep{Name: label(step.Name, labelLimit, fmt.Sprintf("Step %d", i+1), warnings), Location: step.Location, TargetF: target, Minutes: step.Minutes, DrainMinutes: step.DrainMinutes})
 	}
 	if len(blockers) > 0 {
 		return nil, blockers
+	}
+	if labelLimit > 21 {
+		program := &domain.ZProgram{Name: machine.Name, IsBeer: true}
+		for _, step := range machine.Steps {
+			hold, drain, valve := step.Minutes*60, step.DrainMinutes*60, step.Location
+			target := json.RawMessage("null")
+			if step.TargetF != 0 {
+				target, _ = json.Marshal(float64(step.TargetF-32) / 1.8)
+			}
+			program.Steps = append(program.Steps, domain.ZProgramStep{Name: step.Name, Type: 1, Time: &hold, Location: &valve, Temp: target, Drain: &drain})
+		}
+		machine.Steps = nil
+		machine.ZProgram = program
 	}
 	if _, err := NativeJSON(*machine); err != nil {
 		return nil, []string{err.Error()}
@@ -587,7 +618,7 @@ func NativeJSON(r domain.MachineRecipe) ([]byte, error) {
 		if !nativeID.MatchString(r.ID) || r.Name != r.ZProgram.Name || len(r.Steps) != 0 {
 			return nil, errors.New("invalid Z program identity or conflicting steps")
 		}
-		if err := r.ZProgram.Validate(); err != nil {
+		if err := r.ZProgram.ValidateLabelLimit(domain.ExtendedZLabelBytes); err != nil {
 			return nil, err
 		}
 		return json.Marshal(struct {

@@ -40,6 +40,9 @@ unsigned Engine::Impl::discovery_json(Writer& writer) {
     if (capabilities.z_picopak_v1) writer.text(",\"z_picopak_v1\":true");
     if (capabilities.z_cloud_program_v1) writer.text(",\"z_cloud_program_v1\":true");
     if (capabilities.z_program_maker) writer.format(",\"z_program_maker\":true,\"z_program_step_capacity\":%u", unsigned(ZProgramStepCapacity));
+#if PICOBREW_Z_PROGRAM_LABEL_BYTES > 20
+    if (capabilities.z_program_maker) writer.format(",\"z_program_label_bytes\":%u", unsigned(PICOBREW_Z_PROGRAM_LABEL_BYTES));
+#endif
     writer.text(",\"api_version\":1,\"release_channel\":\"stable\",\"firmware_version\":"); writer.quote(identity.firmware_version);
     writer.format(",\"mode\":\"standalone\",\"recipe_capacity\":%u,\"step_capacity\":%u,\"recipe_create_only\":%s,\"zero_minute_steps\":%s,\"restore_default_recipes\":%s,\"starter_recipe_count\":%u,\"recipe_labels\":\"printable ASCII\",\"commands\":[",
         has_recipe_library() ? unsigned(RecipeCapacity) : 0u, has_recipe_library() ? unsigned(RecipeStepCapacity) : 0u,
@@ -178,6 +181,9 @@ unsigned Engine::Impl::recipes_api(const PicoHttpRequest& request, Writer& write
         }
         writer.format("],\"capacity\":%u,\"step_capacity\":%u", unsigned(RecipeCapacity), unsigned(RecipeStepCapacity));
         if (capabilities.z_program_maker) writer.format(",\"z_program_step_capacity\":%u", unsigned(ZProgramStepCapacity));
+#if PICOBREW_Z_PROGRAM_LABEL_BYTES > 20
+        if (capabilities.z_program_maker) writer.format(",\"z_program_label_bytes\":%u", unsigned(PICOBREW_Z_PROGRAM_LABEL_BYTES));
+#endif
         writer.text("}"); return 200;
     }
     if (*suffix++ != '/') return error(writer, Result(404, "not_found", "Unknown recipe resource"));

@@ -40,7 +40,7 @@ With a standalone PicoFerm on the keg, open that batch in **Brew journal** and s
 
 ## Firmware, device website, and integrations
 
-For a first-time conversion, connect the idle machine by USB to the computer running the Hub. Open **Brewery → Add machine → USB setup and recovery**, select the connection and model, then choose **Back up original firmware** or **Install standalone firmware**. Follow the model-specific prompts and keep USB connected until verification finishes.
+For a first-time conversion, connect the idle machine by USB to the computer running the Hub. Open **Brewery → Add machine → USB setup and recovery**, select the connection and model, then choose **Back up firmware** or **Install standalone firmware**. Follow the model-specific prompts and keep USB connected until verification finishes.
 
 ![Hub USB setup dialog with a simulated USB adapter, Pico S selected, and Install standalone firmware available](images/usb-setup.png)
 
