@@ -1,54 +1,54 @@
 {
   "tag": "v1.0.0",
-  "candidate_tag": "usb-candidate-45785162630-1",
+  "candidate_tag": "usb-candidate-52842708146-2",
   "assets": {
     "darwin-amd64": {
       "platform": "darwin-amd64",
       "name": "picobrew-usb-darwin-amd64",
-      "bytes": 27306720,
-      "sha256": "e4532f5f003ce53c948f9a7a712832fbfcda115e609d1eacdd678d46908d563b",
-      "inputs_sha256": "6149b2d28629c825aaa6cf03e3197dcd117fbe96eca50603b1ba48f20e135b39",
-      "notices_sha256": "a1f18ff46ed88aef989571f201ed00cf33c8de9e336003ca388d804f586d54be"
+      "bytes": 27885888,
+      "sha256": "8a2dff1b3bfcb064edde98725ecfb634c7291b81ab5bc2ea076d410a9a7802b4",
+      "inputs_sha256": "5c1a51fca0e03343f5ad387532207a6afa9518a0574eb89e8d191ae1aed8eb9b",
+      "notices_sha256": "25635bc948ff221a9c7d15cf5915a4d850084c1d697ae583375ffc8917328ce1"
     },
     "darwin-arm64": {
       "platform": "darwin-arm64",
       "name": "picobrew-usb-darwin-arm64",
-      "bytes": 27056032,
-      "sha256": "3f833f79c15e38be0e7ba924ad45e99b0cb33100ae4b801ae9d0743383fda781",
-      "inputs_sha256": "6149b2d28629c825aaa6cf03e3197dcd117fbe96eca50603b1ba48f20e135b39",
-      "notices_sha256": "def75b53c3166432be2df1febf8da5765d8ddc038f8f56bb800f64d842bf2c97"
+      "bytes": 27060864,
+      "sha256": "778affcdd4568c6e014057f7c4b84707a48be5f1dd99efcdff27457715d8685d",
+      "inputs_sha256": "5c1a51fca0e03343f5ad387532207a6afa9518a0574eb89e8d191ae1aed8eb9b",
+      "notices_sha256": "a5bc2d39b02e5d8b090db0061cab713564fbca7940dacf0979d5b4b3a3c5fda8"
     },
     "linux-amd64": {
       "platform": "linux-amd64",
       "name": "picobrew-usb-linux-amd64",
-      "bytes": 42820968,
-      "sha256": "dcf8e295f41d423f9b1f82299303bac078786cc8cce23ae7792c6ad4d7f9d18a",
-      "inputs_sha256": "6149b2d28629c825aaa6cf03e3197dcd117fbe96eca50603b1ba48f20e135b39",
-      "notices_sha256": "cc7dfab2f6e59b99d63f250e8fd4013212e73772020aa2446e285c2e36d44b1a"
+      "bytes": 42823296,
+      "sha256": "8df70b23d2cf60ffad8c9e5590d5792b4b8c15d46d47df7ea6e8e957e4e203e4",
+      "inputs_sha256": "5c1a51fca0e03343f5ad387532207a6afa9518a0574eb89e8d191ae1aed8eb9b",
+      "notices_sha256": "bd28a8bab2fab8baa11d91bb4417ce916e7301dbc30b4426ad2b6f6158d834e9"
     },
     "linux-arm": {
       "platform": "linux-arm",
       "name": "picobrew-usb-linux-arm",
-      "bytes": 23914944,
-      "sha256": "4fdcd8bfd3e014307fd1abb27b02ad94787fb15d76c281ef9e1b413cf149db8c",
-      "inputs_sha256": "6149b2d28629c825aaa6cf03e3197dcd117fbe96eca50603b1ba48f20e135b39",
-      "notices_sha256": "7e99e20547b4f17eeda1501131291830fb675ac850ed00263f8bf2641d676486"
+      "bytes": 23919784,
+      "sha256": "bc36edb306172e8f85cbb76499517d3c51d7243c0d622bfa5830e5508e6e4035",
+      "inputs_sha256": "5c1a51fca0e03343f5ad387532207a6afa9518a0574eb89e8d191ae1aed8eb9b",
+      "notices_sha256": "56833727502b33f3a3553ede5bc07009fd5d285da5447e906c83346aa13790ed"
     },
     "linux-arm64": {
       "platform": "linux-arm64",
       "name": "picobrew-usb-linux-arm64",
-      "bytes": 41923328,
-      "sha256": "e41d628356a84102bc5cb6775acf7c183af133c10d6cb8349a2403dc40cdbedf",
-      "inputs_sha256": "6149b2d28629c825aaa6cf03e3197dcd117fbe96eca50603b1ba48f20e135b39",
-      "notices_sha256": "b440519398e9050f3485540dd8f7e28b19c90f7b16ab11d5c2562db856264c15"
+      "bytes": 41927024,
+      "sha256": "04e8fe3c0dd0a7fe3fd7d00b8269a8e99800443a361acfe076a30e90c0e790c0",
+      "inputs_sha256": "5c1a51fca0e03343f5ad387532207a6afa9518a0574eb89e8d191ae1aed8eb9b",
+      "notices_sha256": "6360e692e3c5b90108934bb396720c0e101e63b330429e4649c227637f18b1e7"
     },
     "windows-amd64": {
       "platform": "windows-amd64",
       "name": "picobrew-usb-windows-amd64.exe",
-      "bytes": 28868967,
-      "sha256": "36316a740d3ebdd2eb4a9ca3e6343381de5c62f6ac9cdd7798c6349519f5a4ba",
-      "inputs_sha256": "6149b2d28629c825aaa6cf03e3197dcd117fbe96eca50603b1ba48f20e135b39",
-      "notices_sha256": "0fb331755afc30f8d46c4f12c0e4882fdc9b9da8028c9c20bde5a4d3b90ab223"
+      "bytes": 28873265,
+      "sha256": "4c1183ad78845a308fe9c929ea07f1022d0bdb771336b90e0f41ef8b9f2ca184",
+      "inputs_sha256": "5c1a51fca0e03343f5ad387532207a6afa9518a0574eb89e8d191ae1aed8eb9b",
+      "notices_sha256": "9f9d3f678be00420eeb5af30e62618228d46ac40ffbb8389ead39898816702d4"
     }
   },
   "prefer_candidate": true
