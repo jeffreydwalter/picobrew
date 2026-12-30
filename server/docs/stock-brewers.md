@@ -52,6 +52,6 @@ A stock Z limits each kettle heating step to about 202 °F (94.45 °C). The Hub 
 
 ### Brewing with a group
 
-In **Brewery → Group machines**, add each registered stock Z separately. After staging a compatible library recipe on a source Z, use **Offer recipe to [group]** to invite the other selected machines. Starting at the stock Z dial provides no recipe-start event to the Hub, so issue the offer yourself.
+In **Brewery → Group machines**, add each registered stock Z separately. After staging a compatible library recipe on a source Z, use **Offer recipe to [group]** to invite the other selected machines. Program Maker does not report a dial start. A separate factory recipe-sync connection can report the start of a menu brew. For either connection, the owner issues the group offer in the Hub.
 
 For a receiving stock Z, open the pending invitation in the Hub and choose **Review replacement**. Verify the recipient address, check that the brewer is idle, approve **Replace working recipe**, then review and start on that recipient's dial. Each module has a single working program. Stock recipients use the Hub invitation and ordinary Program Maker screen. The original Azure Group Session service is outside this integration. Standalone Z firmware supports native invitations for additional routines. [Group brewing by model](../../docs/firmware-parity.md#group-brewing)

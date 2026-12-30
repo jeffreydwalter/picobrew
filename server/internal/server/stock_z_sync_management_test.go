@@ -12,6 +12,15 @@ import (
 	"github.com/jeffreydwalter/picobrew-pico-pro-firmware/server/internal/store"
 )
 
+func TestStockZMenuIDFitsNineDigits(t *testing.T) {
+	// This input previously produced the ten-digit wire ID 1687170438.
+	ref := stockZSyncRecipeSelection{RecipeID: "brown", Revision: 1}
+	id := stockZMenuID("my-z", ref, "z-profile")
+	if id < 1 || id > 999_999_999 {
+		t.Fatalf("stock Z menu ID exceeds its decimal field: %d", id)
+	}
+}
+
 func TestStockZSyncReviewedMenuSurvivesRestart(t *testing.T) {
 	const uid = "240ac41d9ae4"
 	const other = "240ac41d9ab0"

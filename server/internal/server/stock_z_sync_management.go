@@ -259,6 +259,13 @@ type stockZSyncRecipeSelection struct {
 	Revision int64  `json:"revision"`
 }
 
+// Keep newly issued menu IDs within nine decimal digits for stock clients.
+// Already published entries retain their recorded ID and wire payload.
+func stockZMenuID(enrollment string, ref stockZSyncRecipeSelection, profile string) int32 {
+	hash := sha256.Sum256([]byte(fmt.Sprintf("%s/%s/%d/%s", enrollment, ref.RecipeID, ref.Revision, profile)))
+	return int32(1 + binary.BigEndian.Uint32(hash[:4])%999_999_999)
+}
+
 func (s *Server) stockZSyncRecipes(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Demo {
 		s.fail(w, 403, "simulation", "Stock brewers connect to a live Hub")
@@ -329,8 +336,7 @@ func (s *Server) stockZSyncRecipes(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, 409, "recipe_revision", "The recipe changed. Review the current revision before publishing.")
 			return
 		}
-		idHash := sha256.Sum256([]byte(fmt.Sprintf("%s/%s/%d/%s", m.EnrollmentID, ref.RecipeID, ref.Revision, pfp)))
-		id := int32(1 + binary.BigEndian.Uint32(idHash[:4])%2147483647)
+		id := stockZMenuID(m.EnrollmentID, ref, pfp)
 		compiled, err := recipe.CompileStockZCloud(saved, profile, id)
 		if err != nil {
 			s.fail(w, 422, "stock_z_recipe", saved.Name+": "+err.Error())

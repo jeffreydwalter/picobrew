@@ -154,3 +154,40 @@ func TestStockZSessionLifecycle(t *testing.T) {
 		t.Fatalf("fresh enrollment start: %d %v", fresh, err)
 	}
 }
+
+func TestStockZSessionIDsFitOEMEndpoint(t *testing.T) {
+	s, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	const uid, enrollment = "30aea46e6a40", "registration"
+	if _, err := s.Put("stock-z-sync", uid, map[string]string{"enrollment_id": enrollment}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put("stock-z-sync-sequence", "sessions", 999_999_998, 0); err != nil {
+		t.Fatal(err)
+	}
+	body := json.RawMessage(`{"SessionType":0,"RecipeID":-1,"Name":"RINSE","ZProgramId":1}`)
+	id, err := s.StartStockZSession(uid, enrollment, -1, "RINSE", body)
+	if err != nil || id != 999_999_999 {
+		t.Fatalf("last supported ID: %d %v", id, err)
+	}
+	if err := s.ReportStockZSession(uid, enrollment, id, -1, "RINSE", body, true); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := s.StartStockZSession(uid, enrollment, -1, "RINSE", body); id != 0 || err == nil {
+		t.Fatalf("exhausted allocation: %d %v", id, err)
+	}
+	if active, err := s.StockZSessionActive(uid, enrollment); err != nil || active {
+		t.Fatalf("active after rejected allocation: %v %v", active, err)
+	}
+	var count int
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM records WHERE kind=?", stockZSessionKind).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("session count after exhaustion: %d %v", count, err)
+	}
+	var cursor int32
+	if _, err := s.Get("stock-z-sync-sequence", "sessions", &cursor); err != nil || cursor != id {
+		t.Fatalf("sequence after exhaustion: %d %v", cursor, err)
+	}
+}

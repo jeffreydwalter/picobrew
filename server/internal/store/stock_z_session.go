@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"math"
 	"strconv"
 	"time"
 )
@@ -127,7 +126,8 @@ func (s *Store) StartStockZSession(uid, enrollment string, recipeID int32, name 
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return 0, err
 	}
-	if lastID == math.MaxInt32 {
+	// The stock end-session endpoint can format at most nine decimal digits.
+	if lastID >= 999_999_999 {
 		return 0, errors.New("stock Z session IDs exhausted")
 	}
 	session.ID = lastID + 1
