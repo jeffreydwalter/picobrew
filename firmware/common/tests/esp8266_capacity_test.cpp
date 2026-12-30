@@ -6,6 +6,7 @@
 #include "esp8266_storage_test.cpp"
 #undef main
 #include "engine_bridge.cpp"
+#include "../src/recipe_record.hpp"
 
 namespace {
 unsigned read_number(const std::string& json,const char* name) {
@@ -32,6 +33,7 @@ struct CapacityResult {
     unsigned model=0,points=0,total=0,used=0,files=0,payload=0,free_blocks=0;
     unsigned reads=0,writes=0,erases=0,next_session=0;
     unsigned partition=0,block=0,recipes=0,steps=0;
+    unsigned program_record_bytes=0,step_label_bytes=0;
     bool full=false,restarted=false,last_page=false,replaced=false;
 };
 // Exercise the Z recipe store alongside the same channel counts used by its
@@ -67,11 +69,15 @@ Recipe z_recipe(unsigned slot, unsigned revision) {
     }
     for (unsigned i=0;i<recipe.step_count;++i) {
         auto& step=recipe.steps[i];
-        std::snprintf(step.name,sizeof step.name,"Full length step %02u",i);
         step.location=2+i%4;
         if (recipe.z_program) {
+            // The last characters distinguish both banks of every slot past the legacy limit.
+            std::fill_n(step.name,PICOBREW_Z_PROGRAM_LABEL_BYTES,char('A'+i));
+            step.name[PICOBREW_Z_PROGRAM_LABEL_BYTES-2]=char('A'+slot);
+            step.name[PICOBREW_Z_PROGRAM_LABEL_BYTES-1]=char('0'+revision);
             step.z.has_time=true; step.z.target_c=65; step.z.seconds=3600; step.z.drain_seconds=120;
         } else {
+            std::snprintf(step.name,sizeof step.name,"Full length step %02u",i);
             step.target_f=152; step.minutes=60; step.drain_minutes=2;
             if (recipe.pak.recipe_id) {
                 step.pak.minimum=0; step.pak.maximum=599; step.pak.action=i%4==3;
@@ -79,6 +85,12 @@ Recipe z_recipe(unsigned slot, unsigned revision) {
         }
     }
     return recipe;
+}
+void verify_program_labels(const Recipe& actual,const Recipe& expected) {
+    require(actual.step_count==expected.step_count,"full Program Maker step count");
+    for (unsigned i=0;i<actual.step_count;++i)
+        require(!std::memcmp(actual.steps[i].name,expected.steps[i].name,PICOBREW_Z_PROGRAM_LABEL_BYTES+1),
+                "full Program Maker step label including its generation-specific suffix");
 }
 void z_library(Engine& engine,bool populate) {
     for (unsigned slot=0;slot<RecipeCapacity;++slot) {
@@ -90,12 +102,31 @@ void z_library(Engine& engine,bool populate) {
                     !std::strcmp(actual.name,expected.name) && actual.z_cloud_water_ml==expected.z_cloud_water_ml &&
                     actual.z_program==expected.z_program && actual.pak.recipe_id==expected.pak.recipe_id,
                     "full Z recipe catalog readback");
+            if (expected.z_program) verify_program_labels(actual,expected);
             if (!expected.pak.recipe_id) continue;
             require(actual.pak.beer_id==UINT32_MAX && actual.pak.selected_abv==10 && actual.pak.selected_ibu==10,
                     "complete kit strength controls read back");
             for (unsigned i=0;i<actual.step_count;++i)
                 require(actual.steps[i].pak.minimum==0 && actual.steps[i].pak.maximum==599 &&
                         actual.steps[i].pak.action==expected.steps[i].pak.action,"complete kit routing options read back");
+        }
+    }
+}
+void verify_program_banks(Storage storage,CapacityResult& result) {
+    const detail::Records records(storage);
+    for (unsigned slot=0;slot<RecipeCapacity;++slot) {
+        char key[12];std::snprintf(key,sizeof key,"r%02u",slot);
+        for (unsigned revision=2;revision<=3;++revision) {
+            std::uint8_t bytes[detail::ZRecipeBytes];
+            std::size_t length=0;
+            std::uint32_t generation=0;
+            require(records.load(key,bytes,sizeof bytes,length,generation,revision+1)==detail::RecordResult::Ok &&
+                    generation==revision+1 && length==sizeof bytes,"both durable Program Maker banks have the full payload");
+            Recipe actual;
+            require(detail::read_recipe_record(actual,bytes,length),"decode durable Program Maker bank");
+            verify_program_labels(actual,z_recipe(slot,revision));
+            result.program_record_bytes=length;
+            result.step_label_bytes=std::strlen(actual.steps[0].name);
         }
     }
 }
@@ -146,6 +177,12 @@ CapacityResult exercise(unsigned model,unsigned region,unsigned logical_block) {
             world_request(&world,PICO_HTTP_GET,"/api/v1/history",nullptr,3);
             result.next_session=read_number(world.output,"id");
             result.replaced=world.status==200&&world.engine->persistence_ready()&&result.next_session==2;
+            if (!model) {
+                require(result.replaced && read_number(world.output,"record_count")==26,
+                        "second Z session persists its starting sample and 25 periodic samples");
+                z_library(*world.engine,false);
+                verify_program_banks(storage.binding(),result);
+            }
         }
         world.engine.reset();storage.end();
     }
@@ -153,22 +190,30 @@ CapacityResult exercise(unsigned model,unsigned region,unsigned logical_block) {
     return result;
 }
 void emit(const CapacityResult& r) {
-    std::printf("{\"model\":\"%s\",\"recipe_slots\":%u,\"steps_per_recipe\":%u,\"partition_bytes\":%u,\"page_bytes\":%u,\"block_bytes\":%u,\"points\":%u,\"spiffs_total_bytes\":%u,\"spiffs_used_bytes\":%u,\"spiffs_free_bytes\":%u,\"free_blocks\":%u,\"files\":%u,\"payload_bytes\":%u,\"full_history\":%s,\"restart_preserved\":%s,\"last_page_valid\":%s,\"next_session\":%u,\"replacement_reserve\":%s,\"hal_reads\":%u,\"hal_writes\":%u,\"hal_erases\":%u}",
-        r.model==1?"picoferm":r.model==2?"picostill":"z-series",r.recipes,r.steps,r.partition,page_size,r.block,r.points,r.total,r.used,r.total-r.used,r.free_blocks,r.files,r.payload,
+    std::printf("{\"model\":\"%s\",",r.model==1?"picoferm":r.model==2?"picostill":"z-series");
+    if (!r.model) std::printf("\"program_record_bytes\":%u,\"step_label_bytes\":%u,",r.program_record_bytes,r.step_label_bytes);
+    std::printf("\"recipe_slots\":%u,\"steps_per_recipe\":%u,\"partition_bytes\":%u,\"page_bytes\":%u,\"block_bytes\":%u,\"points\":%u,\"spiffs_total_bytes\":%u,\"spiffs_used_bytes\":%u,\"spiffs_free_bytes\":%u,\"free_blocks\":%u,\"files\":%u,\"payload_bytes\":%u,\"full_history\":%s,\"restart_preserved\":%s,\"last_page_valid\":%s,\"next_session\":%u,\"replacement_reserve\":%s,\"hal_reads\":%u,\"hal_writes\":%u,\"hal_erases\":%u}",
+        r.recipes,r.steps,r.partition,page_size,r.block,r.points,r.total,r.used,r.total-r.used,r.free_blocks,r.files,r.payload,
         r.full?"true":"false",r.restarted?"true":"false",r.last_page?"true":"false",r.next_session,r.replaced?"true":"false",r.reads,r.writes,r.erases);
 }
 }
 int main() {
 #ifdef PICOBREW_ESP32_SPIFFS_SIZING
+#ifdef PICOBREW_Z_SPIFFS_SIZING
+    static_assert(PICOBREW_Z_PROGRAM_LABEL_BYTES==31 && detail::ZRecipeBytes==1015,"deployed Z recipe limits");
     const CapacityResult z=exercise(0,0x16F000,4096);
+    std::fprintf(stderr,"Z ESP32-configuration sizing run complete: %u records, %u used bytes\n",z.points,z.used);
+    std::printf("{\"profiles\":[");emit(z);
+    const bool passed=z.full&&z.restarted&&z.last_page&&z.replaced&&z.recipes==RecipeCapacity;
+#else
     const CapacityResult still=exercise(2,0x16F000,4096);
     std::fprintf(stderr,"Still ESP32-configuration sizing run complete: %u records, %u used bytes\n",still.points,still.used);
     const CapacityResult reference=exercise(2,0x200000,4096);
     std::fprintf(stderr,"Still 2MiB reference sizing run complete: %u records, %u used bytes\n",reference.points,reference.used);
-    std::printf("{\"profiles\":[");emit(still);std::printf(",");emit(reference);std::printf(",");emit(z);
+    std::printf("{\"profiles\":[");emit(still);std::printf(",");emit(reference);
     const bool passed=still.full&&still.restarted&&still.last_page&&still.replaced&&
-                      reference.full&&reference.restarted&&reference.last_page&&reference.replaced&&
-                      z.full&&z.restarted&&z.last_page&&z.replaced&&z.recipes==RecipeCapacity;
+                      reference.full&&reference.restarted&&reference.last_page&&reference.replaced;
+#endif
     std::printf("],\"checks\":%u,\"pointer_bytes\":%zu,\"gc_max_runs\":%u,\"metadata_bytes\":%u,\"object_index_alignment\":%u,\"passed\":%s}\n",checks,sizeof(void*),SPIFFS_GC_MAX_RUNS,SPIFFS_OBJ_META_LEN,SPIFFS_ALIGNED_OBJECT_INDEX_TABLES,passed?"true":"false");
 #else
     const CapacityResult ferm=exercise(1,0xFB000,8192);
