@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Download, Save, Send, Trash2, Upload } from 'lucide-react'
-import { useHub } from '../context'
+import { useHub, useUnsavedWarning } from '../context'
 import { api, download, errorMessage } from '../lib/api'
 import { slug } from '../lib/utils'
 import { recipeSavePath } from '../lib/programs'
@@ -29,16 +29,10 @@ export default function ZProgramEditor({
     setDirty(true)
     setError('')
   }
-  useEffect(() => {
-    function warn(e: BeforeUnloadEvent) {
-      if (dirty) {
-        e.preventDefault()
-        e.returnValue = ''
-      }
-    }
-    window.addEventListener('beforeunload', warn)
-    return () => window.removeEventListener('beforeunload', warn)
-  }, [dirty])
+  const confirmLeave = useUnsavedWarning(
+    'Leave this program without saving your changes?',
+    () => dirty
+  )
   async function save() {
     setBusy(true)
     setError('')
@@ -74,8 +68,7 @@ export default function ZProgramEditor({
         title={saved.id ? saved.name : 'Create a Z program'}
         eyebrow="Z Program Maker"
         back={() => {
-          if (!dirty || window.confirm('Leave this program without saving your changes?'))
-            hub.navigate('/recipes')
+          if (confirmLeave()) hub.navigate('/recipes')
         }}
         actions={
           <>

@@ -178,7 +178,9 @@ for (const viewport of [
       await expect(page.getByLabel('Recipe name', { exact: true })).toHaveValue(
         'Subscription pale ale'
       )
+      const question = page.waitForEvent('dialog').then((dialog) => dialog.accept())
       await page.goto('/#/settings')
+      await question
     }
     await createRecipe('openai', 'subscription-model')
 

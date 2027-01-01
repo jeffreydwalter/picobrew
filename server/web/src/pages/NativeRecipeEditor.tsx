@@ -2,10 +2,10 @@ import { ConditioningFields } from '../components/FermentationPlan'
 import { ArchivedIngredients } from '../components/ArchivedIngredients'
 import { RecipeStyleField } from '../components/RecipeStyleField'
 import { BeerCrafter } from '../components/BeerCrafter'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Copy, Download, History, Save, Send, Trash2 } from 'lucide-react'
 import type { CatalogDetail, Recipe } from '../types'
-import { useHub, useResource } from '../context'
+import { useHub, useResource, useUnsavedWarning } from '../context'
 import { api, download, errorMessage } from '../lib/api'
 import { copyProgram, kindLabel, programTiming, recipeSavePath } from '../lib/programs'
 import { dateLabel, modelLabel, slug } from '../lib/utils'
@@ -26,9 +26,11 @@ import { TransferDialog } from '../components/TransferDialog'
 export default function NativeRecipeEditor({
   initial,
   isNew,
+  blank = false,
 }: {
   initial: Recipe
   isNew: boolean
+  blank?: boolean
 }) {
   const hub = useHub()
   const [recipe, setRecipe] = useState<Recipe>(() => ({
@@ -38,7 +40,7 @@ export default function NativeRecipeEditor({
       ? copyProgram(initial.native_program)
       : { id: '', name: initial.name, steps: [] },
   }))
-  const [dirty, setDirty] = useState(isNew)
+  const [dirty, setDirty] = useState(isNew && !blank)
   const [tags, setTags] = useState((initial.tags || []).join(', '))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -77,16 +79,10 @@ export default function NativeRecipeEditor({
     })
       ? archived.z_pak
       : undefined
-  useEffect(() => {
-    const listener = (event: BeforeUnloadEvent) => {
-      if (dirty) {
-        event.preventDefault()
-        event.returnValue = ''
-      }
-    }
-    window.addEventListener('beforeunload', listener)
-    return () => window.removeEventListener('beforeunload', listener)
-  }, [dirty])
+  const confirmLeave = useUnsavedWarning(
+    'Leave this program without saving your changes?',
+    () => dirty
+  )
   function update(patch: Partial<Recipe>) {
     setRecipe((value) => ({ ...value, ...patch }))
     setDirty(true)
@@ -129,8 +125,7 @@ export default function NativeRecipeEditor({
     <>
       <PageTitle
         back={() => {
-          if (!dirty || window.confirm('Leave this program without saving your changes?'))
-            hub.navigate('/recipes')
+          if (confirmLeave()) hub.navigate('/recipes')
         }}
         eyebrow={`${kindLabel(recipe.kind, recipe.source_model).toUpperCase()} · ${isNew ? 'NEW PROGRAM' : `REVISION ${recipe.revision}`}${dirty ? ' · UNSAVED CHANGES' : ''}`}
         title={recipe.name || 'Untitled program'}
