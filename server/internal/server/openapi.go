@@ -82,6 +82,13 @@ var endpoints = []endpoint{
 	{"GET", "/devices/{id}/brew-invite", "Read a brewer's group invitation", nil},
 	{"POST", "/devices/{id}/brew-invite/{invite}/respond", "Accept or decline a pending invitation", map[string]any{"accept": false}},
 	{"GET", "/brews", "List aggregated brew history", nil}, {"GET", "/brews/{id}", "Read all recorded sensors and phases for a brew", nil}, {"PATCH", "/brews/{id}", "Save tasting notes and rating", map[string]any{"notes": "", "rating": 4}}, {"POST", "/brews/{id}/conditioning", "Update manual fermentation and carbonation progress", nil}, {"GET", "/brews/{id}/export", "Export full telemetry (?format=csv|json)", nil}, {"GET", "/events", "Stream fleet updates using server-sent events", nil},
+	{"GET", "/tap-board", "Read the guest board when the owner has turned it on", nil},
+	{"GET", "/taps", "Read the tap list and its kegs", nil},
+	{"PUT", "/taps", "Save the tap count, name on the guest board and guest board setting", map[string]any{"name": "Garage taps", "taps": 3, "guest_board": false, "revision": 0}},
+	{"PUT", "/taps/{tap}", "Put a ready keg on one tap, take its current keg off, or both", map[string]any{"keg_id": "ready-keg", "keg_revision": 1, "current_keg_id": "current-keg", "current_keg": "finished"}},
+	{"POST", "/kegs", "Add a serving keg, optionally filled from a finished brew", map[string]any{"name": "Weekend Pale", "style": "American Pale Ale", "state": "conditioning", "abv": nil, "liters": 9.5, "filled_on": "2026-01-02", "revision": 0}},
+	{"PUT", "/kegs/{id}", "Edit a keg using its current revision", map[string]any{"name": "Weekend Pale", "style": "American Pale Ale", "state": "ready", "abv": 5.1, "liters": 9.5, "filled_on": "2026-01-02", "revision": 1}},
+	{"DELETE", "/kegs/{id}", "Remove a keg that is not on tap (?revision=N)", nil},
 	{"POST", "/telemetry", "Receive unsigned observation-only Pico forwarding", map[string]any{"schema_version": 1, "firmware_version": "1.0.0", "status": map[string]any{"device_uid": "known-uid"}}}, {"GET", "/ai/settings", "Read redacted AI provider configuration", nil}, {"PUT", "/ai/settings", "Configure optional subscription or API-key access", map[string]any{"provider": "openai", "model": "your-model", "api_key": "your-api-key", "enabled": true, "monitor_enabled": false}}, {"POST", "/ai/assist", "Generate a draft, assess live telemetry, or analyze a completed brew", map[string]any{"mode": "recipe", "prompt": "Draft a five-liter porter"}}, {"GET", "/backup", "Export records and telemetry without credentials", nil}, {"GET", "/shopping-list", "Aggregate ingredients (?recipes=id1,id2)", nil}, {"GET", "/openapi.json", "Read this API catalog", nil},
 	{"GET", "/ai/advice", "Read up to 500 retained AI advice records, filtered by machine, brew and mode", nil},
 	{"GET", "/devices/{id}/ai-monitor", "Read session-specific AI monitoring and current verified brew", nil},
@@ -255,7 +262,7 @@ func (r *schemaRegistry) properties(name string) schemaMap {
 func buildSchemas() schemaMap {
 	r := &schemaRegistry{values: schemaMap{}}
 	r.describe(reflect.TypeOf(LANDiscovery{}))
-	for _, value := range []any{brewGroup{}, brewInvite{}, groupCandidate{}, device.PicoStillLink{}, usbservice.USBDevices{}, usbservice.USBInput{}, usbservice.USBAnswer{}, ConditioningInput{}, domain.Device{}, domain.DeviceView{}, domain.DeviceEvents{}, domain.Capabilities{}, domain.Status{}, domain.Display{}, domain.Recipe{}, domain.MachineRecipe{}, domain.Profile{}, domain.Adapted{}, domain.Brew{}, domain.BrewDetail{}, domain.Sample{}, domain.History{}, domain.Command{}, commandReceipt{}, ai.Config{}, ai.Request{}, ai.Result{}, adviceRecord{}, aiMonitorStatus{}, aiModelList{}, ai.SubscriptionStatus{}, BulkDeployment{}, DeploymentInput{}, MachineRecipeUpdate{}, catalog.Page{}, catalog.Detail{}, catalog.References{}} {
+	for _, value := range []any{brewGroup{}, brewInvite{}, groupCandidate{}, device.PicoStillLink{}, usbservice.USBDevices{}, usbservice.USBInput{}, usbservice.USBAnswer{}, ConditioningInput{}, tapList{}, tapListView{}, tapBoard{}, KegInput{}, TapChangeInput{}, domain.Device{}, domain.DeviceView{}, domain.DeviceEvents{}, domain.Capabilities{}, domain.Status{}, domain.Display{}, domain.Recipe{}, domain.MachineRecipe{}, domain.Profile{}, domain.Adapted{}, domain.Brew{}, domain.BrewDetail{}, domain.Sample{}, domain.History{}, domain.Command{}, commandReceipt{}, ai.Config{}, ai.Request{}, ai.Result{}, adviceRecord{}, aiMonitorStatus{}, aiModelList{}, ai.SubscriptionStatus{}, BulkDeployment{}, DeploymentInput{}, MachineRecipeUpdate{}, catalog.Page{}, catalog.Detail{}, catalog.References{}} {
 		r.describe(reflect.TypeOf(value))
 	}
 	// Preserve the previously published schema name while sharing this record
@@ -272,6 +279,23 @@ func buildSchemas() schemaMap {
 		"device_ids": schemaMap{"type": "array", "items": stringSchema(), "minItems": 2, "maxItems": 16, "uniqueItems": true},
 		"revision":   schemaMap{"type": "integer", "minimum": 0, "description": "Use the current revision when editing a group."},
 	}, "name", "device_ids")
+	r.values["TapListInput"] = schemaObject(schemaMap{
+		"name":        schemaMap{"type": "string", "maxLength": 80},
+		"taps":        schemaMap{"type": "integer", "minimum": 1, "maximum": maxTaps},
+		"guest_board": schemaMap{"type": "boolean", "description": "Serve /tap-board without sign-in."},
+		"revision":    schemaMap{"type": "integer", "minimum": 0, "description": "Use the current tap list revision, or 0 for first setup."},
+	}, "name", "taps", "guest_board", "revision")
+	for _, name := range []string{"keg", "KegInput"} {
+		r.properties(name)["state"] = schemaMap{"type": "string", "enum": []string{"conditioning", "ready", "tapped", "finished"}, "description": "Only a tap change sets or clears tapped."}
+		r.properties(name)["filled_on"] = schemaMap{"type": "string", "description": "YYYY-MM-DD, or empty when unknown."}
+	}
+	r.properties("KegInput")["brew_id"] = schemaMap{"type": "string", "description": "A finished brewing session. Fixed once the keg is saved."}
+	r.values["KegInput"] = schemaObject(r.properties("KegInput"), "name", "state", "revision")
+	r.properties("TapChangeInput")["keg_id"] = schemaMap{"type": "string", "description": "Ready keg to put on. Empty takes the current keg off."}
+	r.properties("TapChangeInput")["current_keg_id"] = schemaMap{"type": "string", "description": "Keg shown on this tap when the change was reviewed. Empty when the tap has no keg."}
+	r.properties("TapChangeInput")["current_keg"] = schemaMap{"type": "string", "enum": []string{"finished", "ready"}, "description": "Required when a keg comes off this tap."}
+	r.properties("KegInput")["id"] = schemaMap{"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Optional when adding a keg. Repeating a request with the same ID returns the saved keg."}
+	r.values["TapChangeInput"] = schemaObject(r.properties("TapChangeInput"), "keg_id", "current_keg_id")
 	r.values["PicoFermBrewer"] = schemaObject(schemaMap{
 		"brewer_id": schemaMap{"type": "string", "description": "Registered physical brewer ID. An empty string clears the association."},
 		"revision":  schemaMap{"type": "integer", "minimum": 0, "description": "Use the current association revision when saving."},
@@ -572,6 +596,13 @@ func operationParameters(e endpoint) []any {
 			versions = append(versions, image.Version())
 		}
 		params[0].(schemaMap)["schema"] = schemaMap{"type": "string", "enum": versions}
+	case "/kegs/{id}":
+		if e.method == "DELETE" {
+			query("revision", "Current keg revision.", schemaMap{"type": "integer", "minimum": 1})
+			params[len(params)-1].(schemaMap)["required"] = true
+		}
+	case "/taps/{tap}":
+		params[0].(schemaMap)["schema"] = schemaMap{"type": "integer", "minimum": 1, "maximum": maxTaps}
 	case "/brew-groups/{group}":
 		if e.method == "DELETE" {
 			query("revision", "Current group revision.", schemaMap{"type": "integer", "minimum": 1})
@@ -693,6 +724,12 @@ func requestSchema(e endpoint) (schemaMap, bool) {
 		name = "AdaptInput"
 	case "/recipes/import":
 		name = "ImportInput"
+	case "/taps":
+		name = "TapListInput"
+	case "/taps/{tap}":
+		name = "TapChangeInput"
+	case "/kegs", "/kegs/{id}":
+		name = "KegInput"
 	case "/brews/{id}/conditioning":
 		name = "ConditioningInput"
 	case "/brews/{id}":
@@ -913,6 +950,23 @@ func successResponses(e endpoint) schemaMap {
 		schema = schemaArray(schemaRef("Recipe"))
 	case "/brews":
 		schema = schemaArray(schemaRef("Brew"))
+	case "/tap-board":
+		schema = schemaRef("tapBoard")
+		description = "Beers on tap for guests. Keg notes, sizes, brew links and identifiers are omitted."
+	case "/taps":
+		schema = schemaRef("tapListView")
+		if e.method == "PUT" {
+			schema = schemaRef("tapList")
+		}
+	case "/taps/{tap}":
+		schema = schemaRef("tapListView")
+	case "/kegs", "/kegs/{id}":
+		schema = schemaRef("keg")
+		if e.method == "POST" {
+			code = "201"
+		} else if e.method == "DELETE" {
+			schema = schemaRef("Deleted")
+		}
 	case "/brews/{id}/conditioning":
 		schema = schemaRef("Conditioning")
 	case "/brews/{id}":
@@ -1011,6 +1065,9 @@ func successResponses(e endpoint) schemaMap {
 	if e.method == "POST" && (e.path == "/firmware/packages" || e.path == "/firmware/github/import") {
 		result["200"] = schemaMap{"description": "This exact archive is already saved; its original acquisition provenance is retained.", "content": content}
 	}
+	if e.method == "POST" && e.path == "/kegs" {
+		result["200"] = schemaMap{"description": "This keg was already added by the same request.", "content": content}
+	}
 	return result
 }
 
@@ -1038,6 +1095,23 @@ func operationResponses(e endpoint, public, requiresJSON bool) schemaMap {
 		}
 	}
 	switch e.path {
+	case "/tap-board":
+		statuses[404] = "The owner has not turned on the guest board."
+	case "/taps":
+		if e.method == "PUT" {
+			statuses[409] = "The tap list changed, or a tap being removed still has a keg."
+			statuses[422] = "Invalid name or tap count."
+		}
+	case "/taps/{tap}":
+		statuses[404] = "The tap or selected keg does not exist."
+		statuses[409] = "The tap or keg changed since review, or the keg is not ready."
+		statuses[422] = "State what happens to the current keg and choose a different one."
+	case "/kegs", "/kegs/{id}":
+		statuses[404] = "Requested keg or linked brew does not exist."
+		statuses[409] = "The keg changed or was already added, it is on tap, or its brew is still in progress."
+		if e.method != "DELETE" {
+			statuses[422] = "Invalid keg details or linked session."
+		}
 	case "/stock-picos":
 		if e.method == "POST" {
 			statuses[409] = "Brewer UID already registered."
@@ -1193,7 +1267,7 @@ func openAPIDocument() schemaMap {
 		if e.method != "GET" {
 			security = []any{map[string]any{"session": []string{}, "csrf": []string{}}}
 		}
-		public := strings.HasPrefix(e.path, "/auth/") && e.path != "/auth/logout" || e.path == "/telemetry" || e.path == "/telemetry/receiver"
+		public := strings.HasPrefix(e.path, "/auth/") && e.path != "/auth/logout" || e.path == "/telemetry" || e.path == "/telemetry/receiver" || e.path == "/tap-board"
 		if public {
 			security = []any{}
 		}

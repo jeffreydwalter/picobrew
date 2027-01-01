@@ -1193,6 +1193,7 @@ hr,
   gap: 7px;
   margin-bottom: 19px;
   min-width: 0;
+  overflow-wrap: anywhere;
   font-size: $text-body;
   font-weight: 550;
   color: var(--hub-muted);
@@ -1270,6 +1271,7 @@ hr,
 .modal-heading h2 {
   margin: 0;
   font-size: 1.2rem;
+  overflow-wrap: anywhere;
 }
 .modal-content {
   padding: 23px 25px;
