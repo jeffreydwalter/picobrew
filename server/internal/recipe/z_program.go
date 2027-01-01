@@ -95,7 +95,7 @@ func encodeStockZProgram(native domain.MachineRecipe) ([]byte, error) {
 		}
 		heated = celsius > 0 && *step.Drain == 0
 	}
-	slots := 4
+	slots, active := 4, 0
 	if p.IsMetric != nil {
 		slots++
 	}
@@ -106,10 +106,11 @@ func encodeStockZProgram(native domain.MachineRecipe) ([]byte, error) {
 		}
 		if s.Type == 1 {
 			slots += 3
+			active++
 		}
 	}
 	if slots > 64 {
-		return nil, errors.New("this program exceeds the stock Z firmware's JSON memory limit; shorten the program or use a compatible standalone Z")
+		return nil, fmt.Errorf("this program exceeds the stock Z firmware's JSON memory limit (active steps: %d of at most 8, plus pauses: %d); remove or combine steps, or use a compatible standalone Z", active, len(p.Steps)-active)
 	}
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
