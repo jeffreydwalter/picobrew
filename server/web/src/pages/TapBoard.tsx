@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { TapBoard as Board } from '../types'
 import { api, APIError, errorMessage } from '../lib/api'
-import { beerMeasurements, beerSource } from '../lib/taps'
+import { BoardView } from '../components/BoardView'
 import { ErrorBanner, Loading } from '../components/ui'
 import './taps.scss'
 
@@ -35,35 +35,8 @@ export default function TapBoard() {
       </main>
     )
   return (
-    <main className="tap-board">
-      <header>
-        <h1>{board.name || 'On tap'}</h1>
-        {board.demo && <span className="simulation-badge">SIMULATION</span>}
-      </header>
-      {error && (
-        <p className="muted" role="status">
-          Connection lost. This list may be out of date.
-        </p>
-      )}
-      <ol>
-        {board.taps.map(({ tap, beer }) => (
-          <li key={tap} aria-label={`Tap ${tap}`}>
-            <span className="tap-number" aria-hidden="true">
-              {tap}
-            </span>
-            {beer ? (
-              <div>
-                <h2>{beer.name}</h2>
-                {beerSource(beer) && <p>{beerSource(beer)}</p>}
-                {beer.description && <p className="tap-description">{beer.description}</p>}
-                {beerMeasurements(beer) && <strong>{beerMeasurements(beer)}</strong>}
-              </div>
-            ) : (
-              <h2 className="empty-tap">Empty</h2>
-            )}
-          </li>
-        ))}
-      </ol>
+    <main>
+      <BoardView board={board} notice={error && 'Connection lost. This list may be out of date.'} />
     </main>
   )
 }

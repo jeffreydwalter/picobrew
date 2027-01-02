@@ -31,7 +31,9 @@ type tapList struct {
 	Name       string `json:"name"`
 	Taps       int    `json:"taps"`
 	GuestBoard bool   `json:"guest_board"`
-	Revision   int64  `json:"revision"`
+	// Design is nil for the standard look.
+	Design   *boardDesign `json:"design,omitempty"`
+	Revision int64        `json:"revision"`
 }
 
 // kegBeer is what a guest can read. Unknown measurements stay null.
@@ -71,9 +73,10 @@ type tapBoardEntry struct {
 	TappedAt *time.Time `json:"tapped_at"`
 }
 type tapBoard struct {
-	Name string          `json:"name"`
-	Demo bool            `json:"demo"`
-	Taps []tapBoardEntry `json:"taps"`
+	Name   string          `json:"name"`
+	Demo   bool            `json:"demo"`
+	Design *boardDesign    `json:"design,omitempty"`
+	Taps   []tapBoardEntry `json:"taps"`
 }
 
 func (s *Server) loadTapList() (tapList, []keg, error) {
@@ -125,6 +128,8 @@ func (s *Server) tapList(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// The design changes only through saveBoardDesign.
+	in.Design = list.Design
 	expected := in.Revision
 	in.Revision++
 	if _, err := s.db.Put(tapListKind, tapListID, in, expected); err != nil {
@@ -385,7 +390,7 @@ func (s *Server) guestTapBoard(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, 404, "guest_board_off", "The guest board is off")
 		return
 	}
-	board := tapBoard{Name: list.Name, Demo: s.cfg.Demo, Taps: make([]tapBoardEntry, list.Taps)}
+	board := tapBoard{Name: list.Name, Demo: s.cfg.Demo, Design: list.Design, Taps: make([]tapBoardEntry, list.Taps)}
 	for i := range board.Taps {
 		board.Taps[i].Tap = i + 1
 		if k := kegOnTap(kegs, i+1); k != nil {

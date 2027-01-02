@@ -27,8 +27,18 @@ The guest board is off by default. **Tap settings → Show the guest board** tur
 
 Anyone who can reach the Hub's address can read the board without signing in. It shows the name on the guest board, tap numbers, and each beer's name, brewery, style, description, ABV and IBU. The API also returns the time each beer went on tap. Private notes, keg names and numbers, keg size, linked brews and kegs that are not on tap are not included.
 
+## Change the guest board look
+
+**Taps → Change board look** opens a picture of your board on a wall screen. Pick one of the looks, or turn on AI in Settings and describe your own: "a 1970s ski lodge", "bigger text and a darker background", "no IBU". Each request changes the look in the picture and keeps the rest. Your first request from **Standard** also changes the layout, because only **Standard** keeps the original one. **Undo** goes back a step. Guests see nothing until you choose **Save look**, and an open board picks it up within 30 seconds. To return to the original board, choose **Standard** and save. If a screen was already showing the board when you updated the Hub, reload it once.
+
+A look is a template. It sets the layout, heading font, text size, colors, background pattern, borders, tap numbers and which beer details to hide. The AI can only fill in that template. It cannot add words, images, links or code, or change what is on tap. If its colors are hard to read, the Hub adjusts them, removes the pattern if it has to, and says so. Hidden details are listed under the picture, each with a button to show it again.
+
+On a wall screen, every look except Standard spreads the taps over the whole screen. Six taps usually fit, even with long names and descriptions. If some do not, the page tells you which taps fall below the bottom of the screen. The Hub uses fonts already on the screen showing the board, so headings can look different from the picture.
+
+Your AI service gets your request, the current look and the number of taps. It does not get your tap list.
+
 ## API and export
 
-Clients can read the same list from `GET /api/v1/tap-board`. The owner API uses `/api/v1/taps` and `/api/v1/kegs`, with revisions that reject stale edits. A client can choose the `id` of a new keg, so repeating a request after a lost reply does not add a second keg. **Settings → Export brewery data** includes `tap-list.json` and `keg.json`.
+Clients can read the same list from `GET /api/v1/tap-board`. The owner API uses `/api/v1/taps` and `/api/v1/kegs`, with revisions that reject stale edits. `PUT /api/v1/taps/design` saves a look, and `POST /api/v1/ai/assist` with `"mode": "board"` returns an unsaved one. A client can choose the `id` of a new keg, so repeating a request after a lost reply does not add a second keg. **Settings → Export brewery data** includes `tap-list.json` and `keg.json`.
 
 Demo mode does not start on a data folder that has a real tap list and no machines. Use a separate folder for `--demo`.

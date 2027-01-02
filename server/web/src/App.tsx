@@ -38,6 +38,7 @@ const Recipes = lazy(() => import('./pages/Recipes'))
 const Catalog = lazy(() => import('./pages/Catalog'))
 const HistoryPage = lazy(() => import('./pages/History'))
 const Taps = lazy(() => import('./pages/Taps'))
+const BoardDesigner = lazy(() => import('./pages/BoardDesigner'))
 const TapBoard = lazy(() => import('./pages/TapBoard'))
 const Settings = lazy(() => import('./pages/Settings'))
 const Assistant = lazy(() => import('./pages/Assistant'))
@@ -471,7 +472,11 @@ export default function App() {
                   analyze={new URLSearchParams(route.split('?')[1] || '').get('analysis') === '1'}
                 />
               ) : section === 'taps' ? (
-                <Taps />
+                parts[1] === 'design' ? (
+                  <BoardDesigner />
+                ) : (
+                  <Taps />
+                )
               ) : section === 'settings' ? (
                 <Settings />
               ) : section === 'assistant' ? (

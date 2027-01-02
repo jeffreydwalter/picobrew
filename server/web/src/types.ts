@@ -358,12 +358,25 @@ export interface TapList {
   name: string
   taps: number
   guest_board: boolean
+  design?: BoardDesign
   revision: number
   kegs: Keg[]
+}
+// The server owns the allowed values. See board_design.go.
+export interface BoardDesign {
+  layout: 'list' | 'cards' | 'centered'
+  font: 'sans' | 'serif' | 'condensed' | 'handwritten' | 'monospace'
+  text_size: 'small' | 'medium' | 'large'
+  tap_numbers: 'plain' | 'circle' | 'block'
+  borders: 'none' | 'line' | 'double' | 'dashed'
+  pattern: 'none' | 'dots' | 'grid' | 'stripes'
+  colors: Record<'background' | 'surface' | 'text' | 'muted' | 'accent' | 'line', string>
+  hidden: ('brewery' | 'style' | 'description' | 'abv' | 'ibu')[]
 }
 export interface TapBoard {
   name: string
   demo: boolean
+  design?: BoardDesign
   taps: { tap: number; beer: KegBeer | null; tapped_at: string | null }[]
 }
 export interface Brew {
@@ -540,6 +553,7 @@ export interface AISubscription {
 export interface AIResult {
   text: string
   recipe?: Recipe
+  design?: BoardDesign
   limitations: string[]
 }
 export type Unit = 'F' | 'C'

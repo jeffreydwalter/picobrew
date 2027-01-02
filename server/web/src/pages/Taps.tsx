@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { Beer, ExternalLink, Pencil, Plus, Settings2, Trash2 } from 'lucide-react'
+import { Beer, ExternalLink, Palette, Pencil, Plus, Settings2, Trash2 } from 'lucide-react'
 import { useHub, useResource } from '../context'
 import type { Keg, TapList } from '../types'
 import { api, APIError, errorMessage } from '../lib/api'
@@ -71,6 +71,12 @@ export default function Taps() {
               <a className="button secondary" href="#/board" target="_blank" rel="noreferrer">
                 <ExternalLink size={16} />
                 Guest board
+              </a>
+            )}
+            {!!list.taps && (
+              <a className="button secondary" href="#/taps/design">
+                <Palette size={16} />
+                Change board look
               </a>
             )}
             {!!list.taps && (

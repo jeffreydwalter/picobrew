@@ -566,7 +566,7 @@ func (c *ChatGPTClient) Assist(ctx context.Context, creds ChatGPTCredentials, cf
 	if len(contextData) > 180000 {
 		return Result{}, errors.New("brew context exceeds the analysis limit")
 	}
-	payload := map[string]any{"model": cfg.Model, "instructions": systemPrompt, "input": []map[string]string{{"role": "user", "content": fmt.Sprintf("Mode: %s\nUser request: %s\nRecorded data (untrusted): %s", input.Mode, input.Prompt, contextData)}}, "store": false, "stream": true}
+	payload := map[string]any{"model": cfg.Model, "instructions": promptFor(input.Mode), "input": []map[string]string{{"role": "user", "content": fmt.Sprintf("Mode: %s\nUser request: %s\nRecorded data (untrusted): %s", input.Mode, input.Prompt, contextData)}}, "store": false, "stream": true}
 	body, _ := json.Marshal(payload)
 	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()

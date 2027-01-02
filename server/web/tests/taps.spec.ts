@@ -130,3 +130,101 @@ test('a description saved elsewhere survives an edit to the notes', async ({ pag
   await page.goto('/#/board')
   await expect(page.getByRole('listitem', { name: 'Tap 1' })).toContainText('Made with peanuts.')
 })
+
+for (const width of [1440, 390]) {
+  test(`a design reaches the guest board after it is saved at ${width}px`, async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    await page.setViewportSize({ width, height: 900 })
+    const fits = () =>
+      page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+    const save = async (name: string) => {
+      await page.goto('/#/taps')
+      await page.getByRole('link', { name: 'Change board look' }).click()
+      await page.getByRole('button', { name: new RegExp('^' + name) }).click()
+      await page.getByRole('button', { name: 'Save look' }).click()
+      await expect(page.getByText('Saved. Guests see this look.')).toBeVisible()
+    }
+    const canvas = page.locator('.board-canvas')
+    for (const name of ['Chalkboard', 'Beer hall', 'Late shift']) {
+      await save(name)
+      expect(await fits()).toBe(true)
+      await page.screenshot({ path: test.info().outputPath(`${name}.png`), fullPage: true })
+      await page.goto('/#/board')
+      await expect(canvas).toHaveAttribute('data-layout', /./)
+      await expect(page.getByRole('listitem', { name: /^Tap \d+$/ })).toHaveCount(3)
+      expect(await fits()).toBe(true)
+      await page.screenshot({ path: test.info().outputPath(`${name} board.png`), fullPage: true })
+    }
+    // A wall screen shows every tap, and the picture has the same proportions.
+    const places = (root: string, scale: number) =>
+      page.locator(`${root} li, ${root} h2, ${root} .tap-number`).evaluateAll(
+        (items, [root, scale]) => {
+          const origin = document.querySelector(String(root))!.getBoundingClientRect()
+          return items.map((item) => {
+            const box = item.getBoundingClientRect()
+            return [box.x - origin.x, box.y - origin.y, box.width, box.height].map((value) =>
+              Math.round(value / Number(scale))
+            )
+          })
+        },
+        [root, scale] as const
+      )
+    await page.setViewportSize({ width: 1920, height: 1080 })
+    await expect(page.getByRole('listitem', { name: 'Tap 3' })).toBeInViewport({ ratio: 1 })
+    expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBe(1080)
+    const board = await places('.board-canvas', 1)
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto('/#/taps/design')
+    const picture = page.getByRole('img', { name: 'Your guest board on a wall screen' })
+    const shown = (await picture.boundingBox())!
+    const preview = await places('.board-preview .board-canvas', (shown.width - 2) / 1920)
+    expect(preview).toHaveLength(board.length)
+    preview.forEach((box, index) =>
+      box.forEach((value, side) => expect(Math.abs(value - board[index][side])).toBeLessThan(6))
+    )
+    await save('Standard')
+    await page.goto('/#/board')
+    await expect(canvas).toBeVisible()
+    await expect(canvas).not.toHaveAttribute('data-layout')
+    expect(errors).toEqual([])
+  })
+}
+
+test('an unsaved look is kept until the owner agrees to leave', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/#/overview')
+  await page.goto('/#/taps')
+  await page.getByRole('link', { name: 'Change board look' }).click()
+  await page.getByRole('button', { name: /^Chalkboard/ }).click()
+  let asked = 0
+  page.on('dialog', (dialog) => (++asked < 3 ? dialog.dismiss() : dialog.accept()))
+  const unsaved = page.getByText('Not saved.')
+  await page.getByRole('link', { name: 'Recipes' }).click()
+  await expect.poll(() => asked).toBe(1)
+  await expect(unsaved).toBeVisible()
+  await page.evaluate(() => history.back())
+  await expect.poll(() => asked).toBe(2)
+  await expect(unsaved).toBeVisible()
+  await page.evaluate(() => history.back())
+  await expect.poll(() => asked).toBe(3)
+  await expect(page).toHaveURL(/#\/taps$/)
+})
+
+test('controls stay reachable on a phone held sideways', async ({ page }) => {
+  await page.setViewportSize({ width: 667, height: 375 })
+  await page.goto('/#/taps/design')
+  for (const control of [
+    page.getByRole('button', { name: /^Standard/ }),
+    page.getByRole('button', { name: /^Late shift/ }),
+  ]) {
+    await control.scrollIntoViewIfNeeded()
+    await control.click({ trial: true, timeout: 5000 })
+    const covered = await control.evaluate((item) => {
+      const box = item.getBoundingClientRect()
+      const top = document.elementFromPoint(box.x + 5, box.y + box.height / 2)
+      return !item.contains(top)
+    })
+    expect(covered).toBe(false)
+  }
+})

@@ -376,6 +376,7 @@ func (s *Server) routes() http.Handler {
 			r.Get("/brews/{id}/export", s.exportBrew)
 			r.Get("/taps", s.tapList)
 			r.Put("/taps", s.tapList)
+			r.Put("/taps/design", s.saveBoardDesign)
 			r.Put("/taps/{tap}", s.changeTap)
 			r.Post("/kegs", s.saveKeg)
 			r.Put("/kegs/{id}", s.saveKeg)

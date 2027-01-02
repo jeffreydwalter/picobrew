@@ -85,11 +85,12 @@ var endpoints = []endpoint{
 	{"GET", "/tap-board", "Read the guest board when the owner has turned it on", nil},
 	{"GET", "/taps", "Read the tap list and its kegs", nil},
 	{"PUT", "/taps", "Save the tap count, name on the guest board and guest board setting", map[string]any{"name": "Garage taps", "taps": 3, "guest_board": false, "revision": 0}},
+	{"PUT", "/taps/design", "Save the guest board design, or null for the standard look", map[string]any{"design": standardBoardDesign(), "revision": 1}},
 	{"PUT", "/taps/{tap}", "Put a ready keg on one tap, take its current keg off, or both", map[string]any{"keg_id": "ready-keg", "keg_revision": 1, "current_keg_id": "current-keg", "current_keg": "finished"}},
 	{"POST", "/kegs", "Add a serving keg, optionally filled from a finished brew", map[string]any{"name": "Weekend Pale", "style": "American Pale Ale", "state": "conditioning", "abv": nil, "liters": 9.5, "filled_on": "2026-01-02", "revision": 0}},
 	{"PUT", "/kegs/{id}", "Edit a keg using its current revision", map[string]any{"name": "Weekend Pale", "style": "American Pale Ale", "state": "ready", "abv": 5.1, "liters": 9.5, "filled_on": "2026-01-02", "revision": 1}},
 	{"DELETE", "/kegs/{id}", "Remove a keg that is not on tap (?revision=N)", nil},
-	{"POST", "/telemetry", "Receive unsigned observation-only Pico forwarding", map[string]any{"schema_version": 1, "firmware_version": "1.0.0", "status": map[string]any{"device_uid": "known-uid"}}}, {"GET", "/ai/settings", "Read redacted AI provider configuration", nil}, {"PUT", "/ai/settings", "Configure optional subscription or API-key access", map[string]any{"provider": "openai", "model": "your-model", "api_key": "your-api-key", "enabled": true, "monitor_enabled": false}}, {"POST", "/ai/assist", "Generate a draft, assess live telemetry, or analyze a completed brew", map[string]any{"mode": "recipe", "prompt": "Draft a five-liter porter"}}, {"GET", "/backup", "Export records and telemetry without credentials", nil}, {"GET", "/shopping-list", "Aggregate ingredients (?recipes=id1,id2)", nil}, {"GET", "/openapi.json", "Read this API catalog", nil},
+	{"POST", "/telemetry", "Receive unsigned observation-only Pico forwarding", map[string]any{"schema_version": 1, "firmware_version": "1.0.0", "status": map[string]any{"device_uid": "known-uid"}}}, {"GET", "/ai/settings", "Read redacted AI provider configuration", nil}, {"PUT", "/ai/settings", "Configure optional subscription or API-key access", map[string]any{"provider": "openai", "model": "your-model", "api_key": "your-api-key", "enabled": true, "monitor_enabled": false}}, {"POST", "/ai/assist", "Generate a recipe draft, assess live telemetry, analyze a completed brew, or design the guest board", map[string]any{"mode": "recipe", "prompt": "Draft a five-liter porter"}}, {"GET", "/backup", "Export records and telemetry without credentials", nil}, {"GET", "/shopping-list", "Aggregate ingredients (?recipes=id1,id2)", nil}, {"GET", "/openapi.json", "Read this API catalog", nil},
 	{"GET", "/ai/advice", "Read up to 500 retained AI advice records, filtered by machine, brew and mode", nil},
 	{"GET", "/devices/{id}/ai-monitor", "Read session-specific AI monitoring and current verified brew", nil},
 	{"PUT", "/devices/{id}/ai-monitor", "Enable or disable AI monitoring for the exact current brew", map[string]any{"enabled": true, "brew_id": "device-native-history-id"}},
@@ -262,7 +263,7 @@ func (r *schemaRegistry) properties(name string) schemaMap {
 func buildSchemas() schemaMap {
 	r := &schemaRegistry{values: schemaMap{}}
 	r.describe(reflect.TypeOf(LANDiscovery{}))
-	for _, value := range []any{brewGroup{}, brewInvite{}, groupCandidate{}, device.PicoStillLink{}, usbservice.USBDevices{}, usbservice.USBInput{}, usbservice.USBAnswer{}, ConditioningInput{}, tapList{}, tapListView{}, tapBoard{}, KegInput{}, TapChangeInput{}, domain.Device{}, domain.DeviceView{}, domain.DeviceEvents{}, domain.Capabilities{}, domain.Status{}, domain.Display{}, domain.Recipe{}, domain.MachineRecipe{}, domain.Profile{}, domain.Adapted{}, domain.Brew{}, domain.BrewDetail{}, domain.Sample{}, domain.History{}, domain.Command{}, commandReceipt{}, ai.Config{}, ai.Request{}, ai.Result{}, adviceRecord{}, aiMonitorStatus{}, aiModelList{}, ai.SubscriptionStatus{}, BulkDeployment{}, DeploymentInput{}, MachineRecipeUpdate{}, catalog.Page{}, catalog.Detail{}, catalog.References{}} {
+	for _, value := range []any{brewGroup{}, brewInvite{}, groupCandidate{}, device.PicoStillLink{}, usbservice.USBDevices{}, usbservice.USBInput{}, usbservice.USBAnswer{}, ConditioningInput{}, tapList{}, tapListView{}, tapBoard{}, BoardDesignInput{}, KegInput{}, TapChangeInput{}, domain.Device{}, domain.DeviceView{}, domain.DeviceEvents{}, domain.Capabilities{}, domain.Status{}, domain.Display{}, domain.Recipe{}, domain.MachineRecipe{}, domain.Profile{}, domain.Adapted{}, domain.Brew{}, domain.BrewDetail{}, domain.Sample{}, domain.History{}, domain.Command{}, commandReceipt{}, ai.Config{}, ai.Request{}, ai.Result{}, adviceRecord{}, aiMonitorStatus{}, aiModelList{}, ai.SubscriptionStatus{}, BulkDeployment{}, DeploymentInput{}, MachineRecipeUpdate{}, catalog.Page{}, catalog.Detail{}, catalog.References{}} {
 		r.describe(reflect.TypeOf(value))
 	}
 	// Preserve the previously published schema name while sharing this record
@@ -285,6 +286,18 @@ func buildSchemas() schemaMap {
 		"guest_board": schemaMap{"type": "boolean", "description": "Serve /tap-board without sign-in."},
 		"revision":    schemaMap{"type": "integer", "minimum": 0, "description": "Use the current tap list revision, or 0 for first setup."},
 	}, "name", "taps", "guest_board", "revision")
+	design := r.properties("boardDesign")
+	for field, choices := range boardChoices {
+		if field == "hidden" {
+			design[field] = schemaMap{"type": "array", "uniqueItems": true, "items": schemaMap{"type": "string", "enum": choices}, "description": "Parts guests do not see."}
+		} else {
+			design[field] = schemaMap{"type": "string", "enum": choices}
+		}
+	}
+	r.values["BoardDesignInput"] = schemaObject(r.properties("BoardDesignInput"), "design", "revision")
+	for field := range r.properties("boardColors") {
+		r.properties("boardColors")[field] = schemaMap{"type": "string", "pattern": boardColor.String()}
+	}
 	for _, name := range []string{"keg", "KegInput"} {
 		r.properties(name)["state"] = schemaMap{"type": "string", "enum": []string{"conditioning", "ready", "tapped", "finished"}, "description": "Only a tap change sets or clears tapped."}
 		r.properties(name)["filled_on"] = schemaMap{"type": "string", "description": "YYYY-MM-DD, or empty when unknown."}
@@ -393,9 +406,11 @@ func buildSchemas() schemaMap {
 	r.values["AISubscriptionCallbackInput"] = schemaObject(schemaMap{"provider": schemaMap{"type": "string", "enum": []string{"openai"}}, "callback_url": schemaMap{"type": "string", "maxLength": 16384, "writeOnly": true, "description": "Full loopback callback address containing a single-use authorization code. Never logged or exported."}}, "provider", "callback_url")
 	r.properties("aiModelList")["source"] = schemaMap{"type": "string", "enum": []string{"api", "subscription", "subscription-aliases"}, "description": "Claude Code exposes stable native model aliases; these are labeled distinctly from a live account catalog."}
 	r.properties("aiModelList")["models"] = schemaMap{"type": "array", "items": schemaRef("Model"), "description": "Provider model IDs or documented Claude Code model aliases, as indicated by source. Availability does not establish plan eligibility or inference compatibility."}
-	r.properties("Request")["mode"] = schemaMap{"type": "string", "enum": []string{"recipe", "live", "analysis"}}
+	r.properties("Request")["mode"] = schemaMap{"type": "string", "enum": []string{"recipe", "live", "analysis", "board"}}
+	r.properties("Request")["design"] = schemaMap{"allOf": []any{schemaRef("boardDesign")}, "description": "Board mode only. The design to change, saved or not. Omit to start from the standard look."}
 	r.properties("Request")["prompt"] = schemaMap{"type": "string", "maxLength": 16000}
 	r.properties("Result")["recipe"] = schemaRef("Recipe")
+	r.properties("Result")["design"] = schemaMap{"allOf": []any{schemaRef("boardDesign")}, "description": "Board mode only. An unsaved design for the owner to review."}
 	r.properties("AIAdvice")["recipe"] = schemaRef("Recipe")
 	addStockBrewerSchemas(r)
 	addFirmwareSchemas(r.values)
@@ -726,6 +741,8 @@ func requestSchema(e endpoint) (schemaMap, bool) {
 		name = "ImportInput"
 	case "/taps":
 		name = "TapListInput"
+	case "/taps/design":
+		name = "BoardDesignInput"
 	case "/taps/{tap}":
 		name = "TapChangeInput"
 	case "/kegs", "/kegs/{id}":
@@ -958,6 +975,8 @@ func successResponses(e endpoint) schemaMap {
 		if e.method == "PUT" {
 			schema = schemaRef("tapList")
 		}
+	case "/taps/design":
+		schema = schemaRef("tapList")
 	case "/taps/{tap}":
 		schema = schemaRef("tapListView")
 	case "/kegs", "/kegs/{id}":
@@ -1102,6 +1121,9 @@ func operationResponses(e endpoint, public, requiresJSON bool) schemaMap {
 			statuses[409] = "The tap list changed, or a tap being removed still has a keg."
 			statuses[422] = "Invalid name or tap count."
 		}
+	case "/taps/design":
+		statuses[409] = "The tap list changed, or no taps are set up."
+		statuses[422] = "A value is outside the template, or guests could not read the text."
 	case "/taps/{tap}":
 		statuses[404] = "The tap or selected keg does not exist."
 		statuses[409] = "The tap or keg changed since review, or the keg is not ready."
@@ -1198,8 +1220,9 @@ func operationResponses(e endpoint, public, requiresJSON bool) schemaMap {
 	}
 	if e.path == "/ai/assist" {
 		statuses[409] = "AI provider/key/model is not enabled, or the requested brew/device session changed."
+		statuses[422] = "The guest board design to change is not valid."
 		statuses[429] = "Another AI request is in progress."
-		statuses[502] = "Provider failed or returned an invalid recipe."
+		statuses[502] = "Provider failed or returned an invalid recipe or design."
 	}
 	if e.path == "/ai/models" {
 		statuses[400] = "Unsupported provider, authentication mode or invalid provider API key."
