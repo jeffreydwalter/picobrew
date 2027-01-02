@@ -1,4 +1,6 @@
 import { FermentDialog } from '../components/FermentDialog'
+import { KegDialog } from '../components/KegDialog'
+import { canFillKeg, dayLabel, kegStates } from '../lib/taps'
 import { MachineCare } from '../components/MachineCare'
 import { ConditioningJournal } from '../components/ConditioningJournal'
 import { sessionState } from '../lib/sessionState'
@@ -20,7 +22,7 @@ import {
 } from 'lucide-react'
 import { useHub, useResource } from '../context'
 import { api, download, errorMessage } from '../lib/api'
-import type { BrewDetail } from '../types'
+import type { BrewDetail, TapList } from '../types'
 import {
   modelLabel,
   dateLabel,
@@ -45,6 +47,7 @@ import {
 import { SessionChart } from '../components/SessionChart'
 import { HistorySamples } from '../components/HistorySamples'
 import { AIWorkbench } from './Assistant'
+import './taps.scss'
 export default function HistoryPage({ id, analyze = false }: { id?: string; analyze?: boolean }) {
   return id ? <BrewPage key={id} id={id} analyze={analyze} /> : <BrewList />
 }
@@ -202,6 +205,42 @@ function BrewList() {
     </>
   )
 }
+function BrewKegs({ id }: { id: string }) {
+  const hub = useHub()
+  const { data, error, reload } = useResource<TapList>('/taps', 30000)
+  const kegs = data?.kegs.filter((keg) => keg.brew_id === id) || []
+  if (error) return <ErrorBanner message={error} retry={reload} />
+  if (!kegs.length) return null
+  return (
+    <section className="panel" aria-label="Serving kegs from this brew">
+      <SectionHeading
+        title="Serving kegs from this brew"
+        actions={
+          <Button variant="ghost" onClick={() => hub.navigate('/taps')}>
+            Open taps <ArrowUpRight size={15} />
+          </Button>
+        }
+      />
+      <ul className="keg-list">
+        {kegs.map((keg) => (
+          <li key={keg.id}>
+            <div>
+              <strong>{[keg.name, keg.label].filter(Boolean).join(' · ')}</strong>
+              <small>
+                {[
+                  keg.tap ? `On tap ${keg.tap}` : kegStates[keg.state],
+                  keg.filled_on && `Filled ${dayLabel(keg.filled_on)}`,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </small>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
 function BrewPage({ id, analyze }: { id: string; analyze: boolean }) {
   const hub = useHub()
   const resource = useResource<BrewDetail>(`/brews/${id}`, 10000)
@@ -215,6 +254,7 @@ function BrewPage({ id, analyze }: { id: string; analyze: boolean }) {
   const [showSamples, setShowSamples] = useState(false)
   const [samplePage, setSamplePage] = useState(0)
   const [ferment, setFerment] = useState(false)
+  const [filling, setFilling] = useState(false)
   const [analysisOpen, setAnalysisOpen] = useState(analyze)
   useEffect(() => {
     if (analyze) setAnalysisOpen(true)
@@ -287,6 +327,11 @@ function BrewPage({ id, analyze }: { id: string; analyze: boolean }) {
                 Ferment
               </Button>
             )}
+            {canFillKeg(brew) && (
+              <Button variant="secondary" onClick={() => setFilling(true)}>
+                Fill a serving keg
+              </Button>
+            )}
             <Badge tone={brew.state === 'completed' ? 'green' : 'copper'}>{brew.state}</Badge>
             <Button variant="secondary" onClick={() => void exportBrew('csv')}>
               <Download size={16} />
@@ -308,6 +353,13 @@ function BrewPage({ id, analyze }: { id: string; analyze: boolean }) {
           onSaved={resource.reload}
         />
       )}
+      {filling && (
+        <KegDialog
+          brew={brew}
+          onClose={() => setFilling(false)}
+          onSaved={() => hub.navigate('/taps')}
+        />
+      )}
       {brew.group_session_id && (
         <section className="panel">
           <SectionHeading title={brew.group_name || 'Group brew'} />
@@ -327,6 +379,7 @@ function BrewPage({ id, analyze }: { id: string; analyze: boolean }) {
           </div>
         </section>
       )}
+      {canFillKeg(brew) && <BrewKegs id={brew.id} />}
       {brew.picoferm_id && (
         <div className="inline-actions">
           <span>PicoFerm · {brew.picoferm_name || 'Assigned monitor'}</span>

@@ -238,6 +238,9 @@ func (s *Server) performAI(ctx context.Context, cfg ai.Config, key string, input
 	if err != nil {
 		return result, err
 	}
+	if base, ok := data["design"].(boardDesign); ok {
+		return finishBoardDesign(result, base)
+	}
 	if len(result.Recipe) > 0 {
 		profiles, _ := data["available_profiles"].([]domain.Profile)
 		machine, _ := data["device"].(domain.DeviceView)
@@ -369,8 +372,8 @@ func (s *Server) aiAssist(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &input) {
 		return
 	}
-	if input.Mode != "recipe" && input.Mode != "live" && input.Mode != "analysis" {
-		s.fail(w, 400, "mode", "Choose recipe, live, or analysis")
+	if input.Mode != "recipe" && input.Mode != "live" && input.Mode != "analysis" && input.Mode != "board" {
+		s.fail(w, 400, "mode", "Choose recipe, live, analysis, or board")
 		return
 	}
 	if input.CatalogID != "" && (input.Mode != "recipe" || input.RecipeID != "") {
@@ -385,6 +388,14 @@ func (s *Server) aiAssist(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, 400, "brew", "Choose a recorded brew to analyze")
 		return
 	}
+	var design boardDesign
+	if input.Mode == "board" {
+		var err error
+		if design, err = boardDraft(input.Design); err != nil {
+			s.fail(w, 422, "invalid_design", err.Error())
+			return
+		}
+	}
 	if len(input.Prompt) > 16000 {
 		s.fail(w, 400, "prompt", "Prompts must not exceed 16000 characters")
 		return
@@ -395,7 +406,9 @@ func (s *Server) aiAssist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var data map[string]any
-	if input.Mode == "live" {
+	if input.Mode == "board" {
+		data, err = s.boardAIContext(design)
+	} else if input.Mode == "live" {
 		s.mu.RLock()
 		d := s.devices[input.DeviceID]
 		s.mu.RUnlock()
@@ -433,9 +446,16 @@ func (s *Server) aiAssist(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.aiMu.Unlock()
 	result, err := s.performAI(r.Context(), cfg, key, input, data)
-	s.recordAdvice(input, result, err)
+	// A design is kept when the owner saves it, not as advice.
+	if input.Mode != "board" {
+		s.recordAdvice(input, result, err)
+	}
 	if err != nil {
-		s.fail(w, 502, "ai_provider", err.Error())
+		code := "ai_provider"
+		if errors.Is(err, ai.ErrNoDesign) {
+			code = "ai_design"
+		}
+		s.fail(w, 502, code, err.Error())
 		return
 	}
 	s.json(w, 200, result)

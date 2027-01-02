@@ -28,7 +28,7 @@ import {
   Check,
   Loader2,
 } from 'lucide-react'
-import { useHub, useResource } from '../context'
+import { useHub, useResource, useUnsavedWarning } from '../context'
 import { api, download, errorMessage } from '../lib/api'
 import { dateLabel, modelLabel, newRecipe, slug } from '../lib/utils'
 import { isNative, kindLabel, programTiming, recipeSavePath } from '../lib/programs'
@@ -132,7 +132,7 @@ function NewMachineProgram({ model, name }: { model: string; name: string }) {
       ],
     },
   }
-  return <NativeRecipeEditor initial={program} isNew />
+  return <NativeRecipeEditor initial={program} isNew blank />
 }
 
 function AddRecipeMenu({ onImport }: { onImport: () => void }) {
@@ -375,7 +375,7 @@ function RecipeEditor({ id }: { id: string }) {
   const [viewModel, setViewModel] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [dirty, setDirty] = useState(isNew)
+  const [dirty, setDirty] = useState(isNew && (!generic || !!hub.draft))
   const [tagsInput, setTagsInput] = useState(isNew ? (hub.draft?.tags || []).join(', ') : '')
   const [deploy, setDeploy] = useState(false)
   const [remove, setRemove] = useState(false)
@@ -399,16 +399,6 @@ function RecipeEditor({ id }: { id: string }) {
   useEffect(() => {
     if (isNew) hub.setDraft(null)
   }, [])
-  useEffect(() => {
-    const listener = (event: BeforeUnloadEvent) => {
-      if (dirty) {
-        event.preventDefault()
-        event.returnValue = ''
-      }
-    }
-    window.addEventListener('beforeunload', listener)
-    return () => window.removeEventListener('beforeunload', listener)
-  }, [dirty])
   function update(patch: Partial<Recipe>) {
     setRecipe((value) => ({ ...value, ...patch }))
     setDirty(true)
@@ -467,9 +457,14 @@ function RecipeEditor({ id }: { id: string }) {
       hub.notify(errorMessage(error), 'error')
     }
   }
+  const nativeRecipe = isNew ? recipe : loaded.data
+  const confirmLeave = useUnsavedWarning(
+    'Leave this recipe without saving your changes?',
+    // The guide and program editors warn about their own changes.
+    () => dirty && !guided && !(nativeRecipe && isNative(nativeRecipe))
+  )
   if (!isNew && loaded.loading) return <Loading label="Opening your recipe…" />
   if (!isNew && loaded.error) return <ErrorBanner message={loaded.error} retry={loaded.reload} />
-  const nativeRecipe = isNew ? recipe : loaded.data
   if (nativeRecipe?.native_program?.z_program) return <ZEditor initial={nativeRecipe} />
   if (nativeRecipe && isNative(nativeRecipe))
     return <NativeRecipeEditor initial={nativeRecipe} isNew={isNew} />
@@ -496,8 +491,7 @@ function RecipeEditor({ id }: { id: string }) {
     <>
       <PageTitle
         back={() => {
-          if (!dirty || window.confirm('Leave this recipe without saving your changes?'))
-            hub.navigate('/recipes')
+          if (confirmLeave()) hub.navigate('/recipes')
         }}
         eyebrow={
           isNew
@@ -735,9 +729,10 @@ function RecipeEditor({ id }: { id: string }) {
             <Button
               variant="secondary"
               className="full-width"
-              onClick={() =>
-                hub.navigate(`/recipes/create-with-ai?recipe=${encodeURIComponent(recipe.id)}`)
-              }
+              onClick={() => {
+                if (confirmLeave())
+                  hub.navigate(`/recipes/create-with-ai?recipe=${encodeURIComponent(recipe.id)}`)
+              }}
             >
               <Sparkles size={15} />
               Ask the brew assistant

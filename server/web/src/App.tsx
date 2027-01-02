@@ -1,8 +1,18 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type MouseEvent,
+} from 'react'
 import {
   LayoutDashboard,
   BookOpen,
   History,
+  Beer,
   Settings2,
   Code2,
   Wheat,
@@ -27,6 +37,9 @@ const Machine = lazy(() => import('./pages/Machine'))
 const Recipes = lazy(() => import('./pages/Recipes'))
 const Catalog = lazy(() => import('./pages/Catalog'))
 const HistoryPage = lazy(() => import('./pages/History'))
+const Taps = lazy(() => import('./pages/Taps'))
+const BoardDesigner = lazy(() => import('./pages/BoardDesigner'))
+const TapBoard = lazy(() => import('./pages/TapBoard'))
 const Settings = lazy(() => import('./pages/Settings'))
 const Assistant = lazy(() => import('./pages/Assistant'))
 const Explorer = lazy(() => import('./pages/Explorer'))
@@ -34,6 +47,7 @@ const navigation = [
   { path: '/overview', label: 'Brewery', icon: LayoutDashboard },
   { path: '/recipes', label: 'Recipes', icon: BookOpen },
   { path: '/history', label: 'Brew journal', icon: History },
+  { path: '/taps', label: 'Taps', icon: Beer },
   { path: '/settings', label: 'Settings', icon: Settings2 },
   { path: '/api', label: 'API explorer', icon: Code2 },
 ]
@@ -93,6 +107,10 @@ function MachinePicker({ devices, current }: { devices: Device[]; current: strin
       </ul>
     </div>
   )
+}
+// A page with unsaved work can ask first and cancel this.
+function mayLeave() {
+  return window.dispatchEvent(new Event('hub:leave', { cancelable: true }))
 }
 export default function App() {
   const [session, setSession] = useState<Session | null>(null)
@@ -168,14 +186,36 @@ export default function App() {
     window.addEventListener('hub:unauthorized', listener)
     return () => window.removeEventListener('hub:unauthorized', listener)
   }, [loadSession])
+  const navigated = useRef('')
   useEffect(() => {
-    const listener = () => {
+    let shown = location.hash
+    let place = window.scrollY
+    const scrolled = () => {
+      // Browser Back can move the page before it asks.
+      if (location.hash === shown) place = window.scrollY
+    }
+    const listener = (event: HashChangeEvent) => {
+      // Links ask in askBeforeLink and buttons ask for themselves. Browser history asks here.
+      const asked = navigated.current === location.hash
+      navigated.current = ''
+      if (!asked && !mayLeave()) {
+        const kept = place
+        history.pushState(null, '', event.oldURL)
+        window.scrollTo(0, kept)
+        requestAnimationFrame(() => window.scrollTo(0, kept))
+        return
+      }
+      shown = location.hash
       setRoute(location.hash.slice(1) || '/overview')
       setMobile(false)
       window.scrollTo(0, 0)
     }
+    window.addEventListener('scroll', scrolled)
     window.addEventListener('hashchange', listener)
-    return () => window.removeEventListener('hashchange', listener)
+    return () => {
+      window.removeEventListener('scroll', scrolled)
+      window.removeEventListener('hashchange', listener)
+    }
   }, [])
   useEffect(() => {
     if (route === '/settings/new-device') {
@@ -193,8 +233,10 @@ export default function App() {
       setRoute(destination)
     }
   }, [route])
+  const onBoard = route.split('?')[0] === '/board'
   useEffect(() => {
-    if (!session?.authenticated) return
+    // The guest board loads its own list and has no use for machine readings.
+    if (!session?.authenticated || onBoard) return
     // A permanent event stream per tab exhausts the HTTP/1 connection pool on LAN hubs.
     const controller = new AbortController()
     let pending = false
@@ -226,15 +268,30 @@ export default function App() {
       clearInterval(interval)
       document.removeEventListener('visibilitychange', pollVisible)
     }
-  }, [session?.authenticated, refresh, refreshFleet])
+  }, [session?.authenticated, onBoard, refresh, refreshFleet])
   function navigate(path: string) {
     location.hash = path
+    navigated.current = location.hash
     if (path === route) setMobile(false)
+  }
+  function askBeforeLink(event: MouseEvent) {
+    const link = (event.target as Element).closest<HTMLAnchorElement>('a[href^="#"]')
+    if (!link || link.target || link.hash === location.hash) return
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    if (mayLeave()) navigated.current = link.hash
+    else event.preventDefault()
   }
   function setUnit(value: Unit) {
     setUnitState(value)
     localStorage.setItem('hub-temperature-unit', value)
   }
+  // Guests read the board without an owner session.
+  if (onBoard)
+    return (
+      <Suspense fallback={<Loading label="Loading the tap list…" />}>
+        <TapBoard />
+      </Suspense>
+    )
   if (!session)
     return (
       <div className="boot-screen">
@@ -273,6 +330,7 @@ export default function App() {
     >
       <div
         className="app-shell"
+        onClickCapture={askBeforeLink}
         onKeyDown={(event) => {
           if (
             mobile &&
@@ -369,6 +427,7 @@ export default function App() {
               <IconButton
                 label="Sign out"
                 onClick={async () => {
+                  if (!mayLeave()) return
                   try {
                     await api('/auth/logout', { method: 'POST' })
                     await loadSession()
@@ -412,6 +471,12 @@ export default function App() {
                   id={parts[1]}
                   analyze={new URLSearchParams(route.split('?')[1] || '').get('analysis') === '1'}
                 />
+              ) : section === 'taps' ? (
+                parts[1] === 'design' ? (
+                  <BoardDesigner />
+                ) : (
+                  <Taps />
+                )
               ) : section === 'settings' ? (
                 <Settings />
               ) : section === 'assistant' ? (

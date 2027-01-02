@@ -23,13 +23,13 @@ func geminiRequest(mode, user string) any {
 		Parts []part `json:"parts"`
 	}
 	config := map[string]any{"maxOutputTokens": 3500}
-	if mode == "recipe" {
-		// The shared system instruction defines the Hub recipe shape. Keep the
+	if mode == "recipe" || mode == "board" {
+		// The system instruction defines the recipe or design shape. Keep the
 		// result on the same server-side draft validation path as other models.
 		config["responseMimeType"] = "application/json"
 	}
 	return map[string]any{
-		"systemInstruction": content{Parts: []part{{Text: systemPrompt}}},
+		"systemInstruction": content{Parts: []part{{Text: promptFor(mode)}}},
 		"contents":          []content{{Role: "user", Parts: []part{{Text: user}}}},
 		"generationConfig":  config,
 	}

@@ -1,0 +1,179 @@
+// @vitest-environment jsdom
+import { createElement } from 'react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { AISettings, TapList } from '../types'
+import { HubContext, type HubState } from '../context'
+import { starterLooks } from '../lib/boardDesign'
+import BoardDesigner from './BoardDesigner'
+
+const list: TapList = {
+  name: 'Garage',
+  taps: 2,
+  guest_board: true,
+  revision: 3,
+  kegs: [
+    {
+      id: 'porter',
+      name: 'Porter',
+      brewery: '',
+      style: 'Robust Porter',
+      description: '',
+      abv: 5.8,
+      ibu: 28,
+      label: '',
+      state: 'tapped',
+      tap: 1,
+      liters: null,
+      filled_on: '',
+      notes: '',
+      tapped_at: null,
+      finished_at: null,
+      created_at: '2026-01-01T00:00:00Z',
+      revision: 1,
+    },
+  ],
+}
+const settings: AISettings = {
+  provider: 'openai',
+  auth_mode: 'api_key',
+  model: 'm',
+  key_configured: true,
+  enabled: true,
+}
+const chalkboard = starterLooks[1].design
+const night = { ...starterLooks[3].design, hidden: ['ibu'] }
+const hub = { session: { demo: false }, notify: vi.fn(), navigate: vi.fn() } as unknown as HubState
+const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
+let replies: Record<string, () => Response | Promise<Response>>
+const sent: { path: string; body: Record<string, unknown> }[] = []
+beforeEach(() => {
+  sent.length = 0
+  replies = { '/taps': () => reply(list), '/ai/settings': () => reply(settings) }
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    const path = url.replace('/api/v1', '')
+    if (init?.body) sent.push({ path, body: JSON.parse(String(init.body)) })
+    return replies[path]()
+  })
+})
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  vi.clearAllMocks()
+})
+function open() {
+  render(createElement(HubContext.Provider, { value: hub }, createElement(BoardDesigner)))
+  return screen.findByRole('region', { name: 'Preview' })
+}
+const ask = (prompt: string) => {
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: prompt } })
+  fireEvent.click(screen.getByRole('button', { name: 'Try it' }))
+}
+const press = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }))
+
+it('changes the preview with the assistant and saves only when asked', async () => {
+  let answer = (_: Response) => {}
+  replies['/ai/assist'] = () => new Promise<Response>((resolve) => (answer = resolve))
+  replies['/taps/design'] = () => reply({ ...list, design: night, revision: 4 })
+  const preview = await open()
+  expect(preview.textContent).toContain('28 IBU')
+  ask('Darker')
+  await screen.findByText(/This can take a minute/)
+  // Typing ahead is kept when the answer arrives.
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Bigger' } })
+  answer(reply({ text: 'Darker.', design: night, limitations: [] }))
+  await screen.findByText('Darker.')
+  expect(screen.getByText(/Only Standard keeps the original one/)).toBeTruthy()
+  expect(screen.getByRole('textbox')).toHaveProperty('value', 'Bigger')
+  expect(sent).toEqual([{ path: '/ai/assist', body: { mode: 'board', prompt: 'Darker' } }])
+  expect(preview.textContent).toContain('Not saved. Guests still see the old look.')
+  expect(preview.textContent).not.toContain('28 IBU')
+
+  // The next request builds on what is in the preview.
+  press('Try it')
+  await waitFor(() => expect(sent).toHaveLength(2))
+  expect(sent[1].body.design).toEqual(night)
+  expect(screen.queryByText('Darker.')).toBeNull()
+  answer(reply({ text: 'Bigger.', design: night, limitations: [] }))
+  await screen.findByText('Bigger.')
+  expect(screen.queryByText(/Only Standard/)).toBeNull()
+  expect(screen.getByRole('textbox')).toHaveProperty('value', '')
+  press('Save look')
+  await screen.findByText('Saved. Guests see this look.')
+  expect(sent[2]).toEqual({ path: '/taps/design', body: { design: night, revision: 3 } })
+
+  // The look guests had before is still one step away.
+  press('Go back to the previous look')
+  expect(preview.querySelector('[data-layout]')).toBeNull()
+  expect(preview.textContent).toContain('Not saved.')
+})
+
+it('works without AI, and shows hidden details again', async () => {
+  replies['/ai/settings'] = () => reply({ ...settings, enabled: false })
+  replies['/taps'] = () => reply({ ...list, guest_board: false, design: night })
+  const preview = await open()
+  expect(screen.queryByRole('textbox')).toBeNull()
+  expect(screen.getByText(/turn on AI in Settings/)).toBeTruthy()
+  expect(preview.textContent).toContain('Saved. The guest board is off.')
+  expect(screen.getByText('Hidden from guests: IBU')).toBeTruthy()
+  press('Show IBU')
+  expect(preview.textContent).toContain('28 IBU')
+  expect(screen.queryByText(/Hidden from guests/)).toBeNull()
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Undo' }))
+  press(/^Chalkboard/)
+  expect(preview.querySelector('[data-borders="dashed"]')).toBeTruthy()
+  press('Undo')
+  press('Undo')
+  expect(screen.getByText('Hidden from guests: IBU')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Save look' }).getAttribute('aria-disabled')).toBe(
+    'true'
+  )
+  press('Save look')
+  expect(sent).toEqual([])
+})
+
+it('asks before leaving a look that is not saved', async () => {
+  const confirm = vi.fn(() => false)
+  const leave = () => window.dispatchEvent(new Event('hub:leave', { cancelable: true }))
+  vi.stubGlobal('confirm', confirm)
+  await open()
+  press(/^Late shift/)
+  expect(leave()).toBe(false)
+  expect(confirm).toHaveBeenCalledWith('Leave without saving this look?')
+  press('Undo')
+  expect(leave()).toBe(true)
+  expect(confirm).toHaveBeenCalledTimes(1)
+})
+
+it('keeps the request and the look when something fails', async () => {
+  const preview = await open()
+  press(/^Chalkboard/)
+  replies['/ai/assist'] = () => reply({ text: 'Done.', design: chalkboard, limitations: [] })
+  ask('Same again')
+  await screen.findByText('Done.')
+  const fail = (code: string) => () => reply({ error: { code, message: 'Server words' } }, 502)
+  replies['/ai/assist'] = fail('ai_provider')
+  ask('Darker')
+  await screen.findByText(/The AI didn’t answer/)
+  expect(screen.queryByText('Done.')).toBeNull()
+  expect(screen.getByRole('textbox')).toHaveProperty('value', 'Darker')
+  replies['/ai/assist'] = fail('ai_design')
+  press('Try it')
+  await screen.findByText('Server words')
+  replies['/ai/assist'] = fail('ai_not_configured')
+  press('Try it')
+  await screen.findByText(/AI is off/)
+  replies['/ai/assist'] = () => Promise.reject(new TypeError('Failed to fetch'))
+  press('Try it')
+  await screen.findByText(/Can’t reach the Hub/)
+
+  replies['/taps/design'] = () => reply({ error: { code: 'conflict', message: 'Changed' } }, 409)
+  replies['/taps'] = () => reply({ ...list, revision: 9 })
+  press('Save look')
+  await screen.findByText(/changed somewhere else/)
+  expect(preview.querySelector('[data-borders="dashed"]')).toBeTruthy()
+  replies['/taps/design'] = () => reply({ ...list, design: chalkboard, revision: 10 })
+  press('Save look')
+  await screen.findByText('Saved. Guests see this look.')
+  expect(sent[sent.length - 1].body.revision).toBe(9)
+})
