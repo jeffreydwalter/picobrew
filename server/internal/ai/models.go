@@ -31,9 +31,10 @@ const (
 )
 
 type modelPage struct {
-	Data    *[]listedModel `json:"data"`
-	HasMore *bool          `json:"has_more"`
-	LastID  string         `json:"last_id"`
+	Object  string          `json:"object"`
+	Data    json.RawMessage `json:"data"`
+	HasMore *bool           `json:"has_more"`
+	LastID  string          `json:"last_id"`
 	Models  *[]struct {
 		Name        string   `json:"name"`
 		DisplayName string   `json:"displayName"`
@@ -71,17 +72,22 @@ func (p *modelPage) entries(provider string) ([]listedModel, int, string, error)
 		}
 		return entries, len(*p.Models), p.NextPageToken, nil
 	}
-	if p.Data == nil || (provider == "anthropic" && p.HasMore == nil) {
+	// Some compatible servers explicitly return data:null for an empty list.
+	if provider == ProviderLocal && p.Object == "list" && string(p.Data) == "null" {
+		return nil, 0, "", nil
+	}
+	var items []listedModel
+	if err := json.Unmarshal(p.Data, &items); err != nil || items == nil || (provider == "anthropic" && p.HasMore == nil) {
 		return nil, 0, "", errors.New("the provider returned an invalid model list")
 	}
 	var cursor string
 	if provider == "anthropic" && *p.HasMore {
 		cursor = p.LastID
-		if len(*p.Data) == 0 || cursor == "" || len(cursor) > 512 || cursor != (*p.Data)[len(*p.Data)-1].ID {
+		if len(items) == 0 || cursor == "" || len(cursor) > 512 || cursor != items[len(items)-1].ID {
 			return nil, 0, "", errors.New("the provider returned invalid model pagination")
 		}
 	}
-	return *p.Data, len(*p.Data), cursor, nil
+	return items, len(items), cursor, nil
 }
 
 // ListModels reads the provider's live catalogue using only the supplied key.
@@ -99,7 +105,20 @@ func (c *Client) ListModels(ctx context.Context, provider, key string) ([]Model,
 	default:
 		return nil, errors.New("unsupported AI provider")
 	}
-	if !validProviderKey(key) {
+	return c.listModelsAt(ctx, endpoint, provider, key)
+}
+
+// ListLocalModels uses the OpenAI model-list format on the owner's server.
+func (c *Client) ListLocalModels(ctx context.Context, address, key string) ([]Model, error) {
+	base, err := LocalURL(address)
+	if err != nil {
+		return nil, err
+	}
+	return c.listModelsAt(ctx, base+"/models", ProviderLocal, key)
+}
+
+func (c *Client) listModelsAt(ctx context.Context, endpoint, provider, key string) ([]Model, error) {
+	if !(provider == ProviderLocal && key == "") && !validProviderKey(key) {
 		return nil, errors.New("set a valid provider API key before loading models")
 	}
 	u, err := url.Parse(endpoint)
@@ -108,7 +127,7 @@ func (c *Client) ListModels(ctx context.Context, provider, key string) ([]Model,
 	}
 	ctx, cancel := context.WithTimeout(ctx, modelListTimeout)
 	defer cancel()
-	boundedClient := c.noRedirectClient()
+	boundedClient := c.apiKeyClient(provider)
 
 	models := make([]Model, 0)
 	seenModels := make(map[string]bool)
@@ -138,14 +157,7 @@ func (c *Client) ListModels(ctx context.Context, provider, key string) ([]Model,
 			return nil, errors.New("the model discovery request could not be created")
 		}
 		r.Header.Set("Accept", "application/json")
-		if provider == "gemini" {
-			r.Header.Set("x-goog-api-key", key)
-		} else if provider == "anthropic" {
-			r.Header.Set("x-api-key", key)
-			r.Header.Set("anthropic-version", "2023-06-01")
-		} else {
-			r.Header.Set("Authorization", "Bearer "+key)
-		}
+		setAPIKey(r, provider, key)
 		wire, bytesRead, err := readModelPage(&boundedClient, r)
 		if err != nil {
 			return nil, err
@@ -164,14 +176,15 @@ func (c *Client) ListModels(ctx context.Context, provider, key string) ([]Model,
 		}
 		for _, item := range items {
 			id := strings.TrimSpace(item.ID)
-			if id == "" || len(id) > 512 || strings.IndexFunc(id, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+			// A compatible server may use a model filename containing spaces.
+			if id == "" || len(id) > 512 || strings.ContainsFunc(item.ID, unicode.IsControl) || (provider != ProviderLocal && strings.ContainsFunc(id, unicode.IsSpace)) {
 				return nil, errors.New("the provider returned an invalid model identifier")
 			}
 			if seenModels[id] {
 				continue
 			}
 			name := strings.TrimSpace(item.DisplayName)
-			if provider == "openai" || name == "" || len(name) > 512 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+			if provider == "openai" || provider == ProviderLocal || name == "" || len(name) > 512 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
 				name = id
 			}
 			models = append(models, Model{ID: id, Name: name})

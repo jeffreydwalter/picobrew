@@ -1,6 +1,10 @@
+import { ActionsMenu } from '../components/ActionsMenu'
 import { FermentDialog } from '../components/FermentDialog'
+import { KegDialog } from '../components/KegDialog'
+import { canFillKeg, dayLabel, kegStates } from '../lib/taps'
 import { MachineCare } from '../components/MachineCare'
 import { ConditioningJournal } from '../components/ConditioningJournal'
+import { useAuthoringDraft } from '../components/AuthoringDraft'
 import { sessionState } from '../lib/sessionState'
 import { picoReportLabel, zymaticReportLabel, zymaticReportState } from '../lib/history'
 import { useEffect, useMemo, useState } from 'react'
@@ -20,7 +24,7 @@ import {
 } from 'lucide-react'
 import { useHub, useResource } from '../context'
 import { api, download, errorMessage } from '../lib/api'
-import type { BrewDetail } from '../types'
+import type { BrewDetail, TapList } from '../types'
 import {
   modelLabel,
   dateLabel,
@@ -45,6 +49,7 @@ import {
 import { SessionChart } from '../components/SessionChart'
 import { HistorySamples } from '../components/HistorySamples'
 import { AIWorkbench } from './Assistant'
+import './taps.scss'
 export default function HistoryPage({ id, analyze = false }: { id?: string; analyze?: boolean }) {
   return id ? <BrewPage key={id} id={id} analyze={analyze} /> : <BrewList />
 }
@@ -202,29 +207,91 @@ function BrewList() {
     </>
   )
 }
+function BrewKegs({ id, onFill }: { id: string; onFill: () => void }) {
+  const { data, error, reload } = useResource<TapList>('/taps', 30000)
+  const kegs = data?.kegs.filter((keg) => keg.brew_id === id)
+  return (
+    <section className="panel brew-serving-kegs" aria-label="Serving kegs from this brew">
+      <SectionHeading
+        title="Serving kegs from this brew"
+        actions={
+          <div className="inline-actions">
+            <Button variant="secondary" onClick={onFill}>
+              Fill a serving keg
+            </Button>
+            <a className="button ghost" href="#/taps">
+              Open taps <ArrowUpRight size={15} />
+            </a>
+          </div>
+        }
+      />
+      <ErrorBanner message={error} retry={reload} />
+      {!data && !error && <Loading label="Loading serving kegs…" />}
+      {kegs?.length === 0 && !error && <p className="muted">No serving kegs recorded yet.</p>}
+      {!!kegs?.length && (
+        <ul className="keg-list">
+          {kegs.map((keg) => (
+            <li key={keg.id}>
+              <div>
+                <strong>{[keg.name, keg.label].filter(Boolean).join(' · ')}</strong>
+                <small>
+                  {[
+                    keg.tap ? `On tap ${keg.tap}` : kegStates[keg.state],
+                    keg.filled_on && `Filled ${dayLabel(keg.filled_on)}`,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </small>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
 function BrewPage({ id, analyze }: { id: string; analyze: boolean }) {
   const hub = useHub()
   const resource = useResource<BrewDetail>(`/brews/${id}`, 10000)
   const brew = resource.data
-  const [notes, setNotes] = useState('')
-  const [rating, setRating] = useState(0)
-  const [dirty, setDirty] = useState(false)
+  const saved = { notes: brew?.notes || '', rating: brew?.rating || 0 }
+  const [edited, setEdited] = useState<typeof saved | null>(null)
+  const { notes, rating } = edited ?? saved
+  const dirty = notes !== saved.notes || rating !== saved.rating
+  const draft = useAuthoringDraft({
+    scope: 'brew-notes',
+    record: id,
+    revision: JSON.stringify(saved),
+    value: { notes, rating },
+    enabled: !!brew,
+    dirty,
+    restore: setEdited,
+    discard: () => setEdited(null),
+    validate: (value) =>
+      !!value &&
+      typeof value === 'object' &&
+      'notes' in value &&
+      typeof value.notes === 'string' &&
+      'rating' in value &&
+      typeof value.rating === 'number' &&
+      Number.isInteger(value.rating) &&
+      value.rating >= 0 &&
+      value.rating <= 5,
+  })
+  function edit(value: typeof saved) {
+    setEdited(value.notes === saved.notes && value.rating === saved.rating ? null : value)
+  }
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [marker, setMarker] = useState<number | null>(null)
   const [showSamples, setShowSamples] = useState(false)
   const [samplePage, setSamplePage] = useState(0)
   const [ferment, setFerment] = useState(false)
+  const [filling, setFilling] = useState(false)
   const [analysisOpen, setAnalysisOpen] = useState(analyze)
   useEffect(() => {
     if (analyze) setAnalysisOpen(true)
   }, [analyze])
-  useEffect(() => {
-    if (brew && !dirty) {
-      setNotes(brew.notes || '')
-      setRating(brew.rating || 0)
-    }
-  }, [brew, dirty])
   const events = useMemo(() => transitions(brew?.samples || []), [brew?.samples])
   async function save() {
     setBusy(true)
@@ -232,7 +299,8 @@ function BrewPage({ id, analyze }: { id: string; analyze: boolean }) {
     try {
       await api(`/brews/${id}`, { method: 'PATCH', body: { notes, rating } })
       resource.setData((current) => (current ? { ...current, notes, rating } : current))
-      setDirty(false)
+      draft.clear()
+      setEdited(null)
       resource.reload()
       await hub.refresh()
       hub.notify('Brew notes saved.')
@@ -282,20 +350,27 @@ function BrewPage({ id, analyze }: { id: string; analyze: boolean }) {
         description={`${modelLabel(brew.model)} · ${stock ? 'Brewer reports' : brew.source === 'device' ? 'Machine history' : brew.source === 'simulation' ? 'Simulation' : brew.source}${accessory ? '' : ` · ${brew.recipe_revision ? `Recipe revision ${brew.recipe_revision}` : 'Recipe revision not recorded'}`}`}
         actions={
           <>
-            {canFerment && (
-              <Button variant="secondary" onClick={() => setFerment(true)}>
-                Ferment
-              </Button>
-            )}
             <Badge tone={brew.state === 'completed' ? 'green' : 'copper'}>{brew.state}</Badge>
-            <Button variant="secondary" onClick={() => void exportBrew('csv')}>
-              <Download size={16} />
-              CSV
-            </Button>
-            <Button variant="secondary" onClick={() => void exportBrew('json')}>
-              <Download size={16} />
-              JSON
-            </Button>
+            <ActionsMenu
+              items={[
+                ...(canFerment ? [{ label: 'Ferment', onSelect: () => setFerment(true) }] : []),
+                {
+                  label: 'Export',
+                  items: [
+                    {
+                      label: 'CSV',
+                      icon: <Download size={16} />,
+                      onSelect: () => void exportBrew('csv'),
+                    },
+                    {
+                      label: 'JSON',
+                      icon: <Download size={16} />,
+                      onSelect: () => void exportBrew('json'),
+                    },
+                  ],
+                },
+              ]}
+            />
           </>
         }
       />
@@ -306,6 +381,13 @@ function BrewPage({ id, analyze }: { id: string; analyze: boolean }) {
           brewId={brew.id}
           onClose={() => setFerment(false)}
           onSaved={resource.reload}
+        />
+      )}
+      {filling && (
+        <KegDialog
+          brew={brew}
+          onClose={() => setFilling(false)}
+          onSaved={() => hub.navigate('/taps')}
         />
       )}
       {brew.group_session_id && (
@@ -327,6 +409,7 @@ function BrewPage({ id, analyze }: { id: string; analyze: boolean }) {
           </div>
         </section>
       )}
+      {canFillKeg(brew) && <BrewKegs id={brew.id} onFill={() => setFilling(true)} />}
       {brew.picoferm_id && (
         <div className="inline-actions">
           <span>PicoFerm · {brew.picoferm_name || 'Assigned monitor'}</span>
@@ -393,9 +476,9 @@ function BrewPage({ id, analyze }: { id: string; analyze: boolean }) {
             marker !== null && (
               <Button
                 variant="secondary"
+                disabled={busy}
                 onClick={() => {
-                  setNotes((value) => `${value}${value ? '\n' : ''}[${clockTime(marker)}] `)
-                  setDirty(true)
+                  edit({ notes: `${notes}${notes ? '\n' : ''}[${clockTime(marker)}] `, rating })
                   document.getElementById('brew-notes')?.focus()
                 }}
               >
@@ -448,6 +531,7 @@ function BrewPage({ id, analyze }: { id: string; analyze: boolean }) {
               </Button>
             }
           />
+          {draft.notice}
           <div className="rating-control">
             <span>Rate this brew</span>
             {[1, 2, 3, 4, 5].map((value) => (
@@ -455,10 +539,8 @@ function BrewPage({ id, analyze }: { id: string; analyze: boolean }) {
                 aria-label={`Rate ${value} out of 5`}
                 aria-pressed={rating === value}
                 key={value}
-                onClick={() => {
-                  setRating(rating === value ? 0 : value)
-                  setDirty(true)
-                }}
+                disabled={busy}
+                onClick={() => edit({ notes, rating: rating === value ? 0 : value })}
               >
                 <Star
                   size={23}
@@ -475,11 +557,9 @@ function BrewPage({ id, analyze }: { id: string; analyze: boolean }) {
             <textarea
               id="brew-notes"
               rows={8}
+              disabled={busy}
               value={notes}
-              onChange={(event) => {
-                setNotes(event.target.value)
-                setDirty(true)
-              }}
+              onChange={(event) => edit({ notes: event.target.value, rating })}
               placeholder="Aroma, clarity, flavor, process changes…"
             />
           </Field>

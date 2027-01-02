@@ -2,10 +2,12 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useHub, useResource } from '../context'
 import { api, errorMessage } from '../lib/api'
+import { draftLanAddress } from '../lib/draftLanAddress'
 import { routeLabel } from '../lib/programs'
 import { dateLabel, duration, modelLabel, temperature } from '../lib/utils'
 import { Button, Confirm, ErrorBanner, Field, IconButton, Modal, SectionHeading } from './ui'
 import { StockRecipeTransfer, type StockTarget } from './StockRecipeTransfer'
+import { useAuthoringDraft } from './AuthoringDraft'
 import { StockZFirmware } from './StockZFirmware'
 import { StockZFactoryImages } from './StockZFactoryImages'
 import type { NetworkCandidate } from './NetworkDiscovery'
@@ -59,6 +61,36 @@ export function useStockBrewerFleet(enabled: boolean) {
   }
 }
 
+function stockDraftUID(value: string) {
+  return /^[0-9a-f]{0,32}$/i.test(value) ? value : ''
+}
+
+type StockSetupFields = {
+  model: string
+  name: string
+  uid: string
+  address: string
+  zConnection: string
+  syncUID: string
+}
+
+function validStockDraft(value: unknown): value is StockSetupFields {
+  if (!value || typeof value !== 'object') return false
+  const fields = value as StockSetupFields
+  return (
+    ['', 'pico-c', 'pico-s', 'pico-pro', 'z-series'].includes(fields.model) &&
+    typeof fields.name === 'string' &&
+    fields.name.length <= 100 &&
+    typeof fields.uid === 'string' &&
+    stockDraftUID(fields.uid) === fields.uid &&
+    typeof fields.address === 'string' &&
+    draftLanAddress(fields.address, 'stock') === fields.address &&
+    ['program-maker', 'sync'].includes(fields.zConnection) &&
+    typeof fields.syncUID === 'string' &&
+    /^(?:[0-9a-f]{12})?$/i.test(fields.syncUID)
+  )
+}
+
 export function StockBrewerSetup({
   candidate,
   directFrom,
@@ -71,14 +103,49 @@ export function StockBrewerSetup({
   onClose: () => void
 }) {
   const hub = useHub()
-  const [model, setModel] = useState(
-    directFrom || candidate?.model === 'z-series' ? 'z-series' : ''
-  )
-  const [name, setName] = useState(directFrom?.name || '')
-  const [uid, setUID] = useState(candidate?.serial || '')
-  const [address, setAddress] = useState(candidate?.base_url || '')
-  const [zConnection, setZConnection] = useState('program-maker')
-  const [syncUID, setSyncUID] = useState('')
+  const initial = {
+    model: directFrom || candidate?.model === 'z-series' ? 'z-series' : '',
+    name: directFrom?.name || '',
+    uid: stockDraftUID(candidate?.serial || ''),
+    address: draftLanAddress(candidate?.base_url || '', 'stock'),
+    zConnection: 'program-maker',
+    syncUID: '',
+  }
+  const [form, setForm] = useState(initial)
+  const { model, name, uid, address, zConnection, syncUID } = form
+  const safeFields = {
+    model,
+    name,
+    uid: stockDraftUID(uid),
+    address: draftLanAddress(address, 'stock'),
+    zConnection,
+    syncUID: /^[0-9a-f]{12}$/i.test(syncUID) ? syncUID : '',
+  }
+  const candidateID = initial.uid || initial.address
+  const record = directFrom
+    ? 'direct/' + stockDraftUID(directFrom.uid)
+    : candidate
+      ? 'discovered/' + candidateID
+      : 'manual'
+  const draft = useAuthoringDraft({
+    scope: 'stock-brewer-setup',
+    record,
+    revision: JSON.stringify(initial),
+    enabled: directFrom ? !!stockDraftUID(directFrom.uid) : !candidate || !!candidateID,
+    value: safeFields,
+    dirty: JSON.stringify(safeFields) !== JSON.stringify(initial),
+    validate: validStockDraft,
+    restore: ({ model, name, uid, address, zConnection, syncUID }) =>
+      setForm({
+        model: directFrom ? 'z-series' : model,
+        name,
+        uid,
+        address,
+        zConnection: directFrom ? 'program-maker' : zConnection,
+        syncUID,
+      }),
+    discard: () => setForm(initial),
+  })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const z = model === 'z-series'
@@ -106,6 +173,7 @@ export function StockBrewerSetup({
               : { model, uid: uid.trim() }),
         },
       })
+      draft.clear()
       window.dispatchEvent(new Event(changeEvent))
       hub.notify(
         z && !zSync
@@ -138,13 +206,14 @@ export function StockBrewerSetup({
       }
     >
       <form id="stock-brewer-form" onSubmit={submit}>
+        {draft.notice}
         {!directFrom && (
           <Field label="Model on the brewer">
             <select
               value={model}
               required
               disabled={busy}
-              onChange={(e) => setModel(e.target.value)}
+              onChange={(e) => setForm({ ...form, model: e.target.value })}
             >
               <option value="">Choose a model</option>
               {['pico-c', 'pico-s', 'pico-pro', 'z-series'].map((v) => (
@@ -161,7 +230,7 @@ export function StockBrewerSetup({
             disabled={busy}
             required
             maxLength={z ? 80 : 100}
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => setForm({ ...form, name: e.target.value })}
           />
         </Field>
         {z && !directFrom && (
@@ -169,7 +238,7 @@ export function StockBrewerSetup({
             <select
               value={zConnection}
               disabled={busy}
-              onChange={(e) => setZConnection(e.target.value)}
+              onChange={(e) => setForm({ ...form, zConnection: e.target.value })}
             >
               <option value="program-maker">Direct · Program Maker (0.0.119)</option>
               <option value="sync">Factory recipe menu sync (0.0.116 or 0.0.119)</option>
@@ -183,7 +252,7 @@ export function StockBrewerSetup({
                 required
                 disabled={busy || !sightings.length}
                 value={seen?.uid || ''}
-                onChange={(e) => setSyncUID(e.target.value)}
+                onChange={(e) => setForm({ ...form, syncUID: e.target.value })}
               >
                 <option value="">Choose a recent check-in</option>
                 {sightings.map((device) => (
@@ -230,9 +299,14 @@ export function StockBrewerSetup({
                 disabled={busy}
                 placeholder="http://192.168.1.42"
                 value={address}
-                onChange={(e) => setAddress(e.target.value)}
+                onChange={(e) => setForm({ ...form, address: e.target.value })}
               />
             </Field>
+            {address && !safeFields.address && (
+              <p className="help-text">
+                Enter a private IPv4 HTTP address to include it in the draft.
+              </p>
+            )}
             {directFrom && (
               <p className="help-text">
                 Your published dial menu stays in the separate recipe sync connection. Keep using it
@@ -252,15 +326,18 @@ export function StockBrewerSetup({
                 maxLength={32}
                 pattern="[0-9A-Fa-f]{32}"
                 value={uid}
-                onChange={(e) => setUID(e.target.value)}
+                onChange={(e) => setForm({ ...form, uid: e.target.value })}
               />
             </Field>
+            {uid && !safeFields.uid && (
+              <p className="help-text">Only hexadecimal UID characters can be kept in the draft.</p>
+            )}
             {!!recent.data?.recent_uids?.length && (
               <Field label="Recent registration requests">
                 <select
                   value={recent.data.recent_uids.includes(uid) ? uid : ''}
                   disabled={busy}
-                  onChange={(e) => setUID(e.target.value)}
+                  onChange={(e) => setForm({ ...form, uid: e.target.value })}
                 >
                   <option value="">Choose a UID</option>
                   {recent.data.recent_uids.map((v) => (

@@ -1,7 +1,8 @@
 # Recipe and program transfers
 
-The community catalog is immutable. **Copy to library** creates a separate
-editable record and retains source provenance. The library is independent of
+The community catalog is immutable. Choose **Actions → Copy ingredient recipe**
+on a brew-ready entry or **Copy to my library** when offered directly. The copy
+is a separate editable record and retains source provenance. The library is independent of
 each brewer's installed recipe slots. The machine page and the brewer's own
 browser interface both read and edit those same installed slots.
 
@@ -25,7 +26,8 @@ ASCII/length limits require an explicit edit.
 
 ## Preview and confirm
 
-Select library entries and choose a connected idle brewer. A transfer preview
+Open a saved recipe or program and choose **Actions → Send**, or select library
+entries and choose **Send selected**. Choose a connected idle brewer. A transfer preview
 reports its advertised capacity, occupied and available slots, new entries,
 proposed updates, identical programs and skipped entries. It never deletes an
 installed recipe. Matching IDs are preserved unless the update option is enabled.

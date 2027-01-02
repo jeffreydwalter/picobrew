@@ -1,3 +1,4 @@
+import { ActionsMenu } from '../components/ActionsMenu'
 import { RecipeStyleField } from '../components/RecipeStyleField'
 import {
   MeasureChoice,
@@ -5,15 +6,22 @@ import {
   RecipeMeasures,
   useRecipeQuantity,
 } from '../components/RecipeMeasures'
-import { FermentationPlan, ConditioningFields } from '../components/FermentationPlan'
+import {
+  FermentationPlan,
+  ConditioningFields,
+  emptyWaterCalculator,
+  type WaterCalculator,
+} from '../components/FermentationPlan'
 import { BeerCrafter, ReferenceLists } from '../components/BeerCrafter'
-import { RecipeWizard } from '../components/RecipeWizard'
+import { RecipeWizard, newGuideSession, type GuideSession } from '../components/RecipeWizard'
+import { useAuthoringDraft } from '../components/AuthoringDraft'
+import { deleteAuthoringDrafts } from '../lib/authoringDrafts'
+import { LocalRecipeDrafts } from '../components/LocalRecipeDrafts'
 import { unmeasuredYeast } from '../lib/beerCrafter'
 import { RecipeIngredients, RecipeSchedule } from '../components/RecipePlan'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   Plus,
-  ChevronDown,
   Upload,
   Download,
   ArrowUpRight,
@@ -53,42 +61,74 @@ import {
   SearchBox,
   SectionHeading,
 } from '../components/ui'
-export default function Recipes({ id }: { id?: string }) {
-  const query = new URLSearchParams(location.hash.split('?')[1])
+export default function Recipes({
+  id,
+  route = location.hash.slice(1),
+}: {
+  id?: string
+  route?: string
+}) {
+  const query = new URLSearchParams(route.split('?')[1])
   if (id === 'new' && query.get('mode') === 'program')
     return (
       <NewMachineProgram
-        key={query.toString()}
+        key={route}
+        route={route}
         model={query.get('model') || ''}
         name={query.get('name') || ''}
       />
     )
   return id ? (
     <RecipeMeasures>
-      <RecipeEditor id={id} />
+      <RecipeEditor id={id} route={route} />
     </RecipeMeasures>
   ) : (
-    <RecipeLibrary />
+    <RecipeLibrary importFormat={query.get('import')} />
   )
 }
-function ZEditor({ initial }: { initial: Recipe }) {
+function ZEditor({
+  initial,
+  draftRecord,
+  blank,
+}: {
+  initial: Recipe
+  draftRecord?: string
+  blank?: boolean
+}) {
   const [importing, setImporting] = useState(false)
   return (
     <>
-      <ZProgramEditor initial={initial} onImport={() => setImporting(true)} />
+      <ZProgramEditor
+        initial={initial}
+        draftRecord={draftRecord}
+        blank={blank}
+        onImport={() => setImporting(true)}
+      />
       {importing && <ImportDialog initialFormat="json" onClose={() => setImporting(false)} />}
     </>
   )
 }
 
-function NewMachineProgram({ model, name }: { model: string; name: string }) {
+function NewMachineProgram({ model, name, route }: { model: string; name: string; route: string }) {
   const hub = useHub()
   const models = ['pico-s', 'pico-pro', 'pico-c', 'z', 'zymatic']
   const [chosen, setChosen] = useState('')
+  const selection = useAuthoringDraft({
+    scope: 'program-brewer-selection',
+    record: '/recipes/new?mode=program',
+    revision: 0,
+    value: chosen,
+    dirty: chosen !== '',
+    enabled: !models.includes(model),
+    validate: (value) => typeof value === 'string' && models.includes(value),
+    restore: setChosen,
+    discard: () => setChosen(''),
+  })
   if (!models.includes(model))
     return (
       <>
         <PageTitle title="Create a machine program" back={() => hub.navigate('/recipes')} />
+        {selection.notice}
         <section className="panel">
           <Field label="Brewer">
             <select value={chosen} onChange={(e) => setChosen(e.target.value)}>
@@ -102,14 +142,17 @@ function NewMachineProgram({ model, name }: { model: string; name: string }) {
           </Field>
           <Button
             disabled={!chosen}
-            onClick={() => hub.navigate('/recipes/new?mode=program&model=' + chosen)}
+            onClick={() => {
+              selection.clear()
+              hub.navigate('/recipes/new?mode=program&model=' + chosen)
+            }}
           >
             Continue
           </Button>
         </section>
       </>
     )
-  if (model === 'z') return <ZEditor initial={newZRecipe(name)} />
+  if (model === 'z') return <ZEditor initial={newZRecipe(name)} draftRecord={route} blank />
   const program = {
     ...newRecipe(),
     kind: 'native-program',
@@ -132,78 +175,39 @@ function NewMachineProgram({ model, name }: { model: string; name: string }) {
       ],
     },
   }
-  return <NativeRecipeEditor initial={program} isNew />
+  return <NativeRecipeEditor initial={program} isNew draftRecord={route} blank />
 }
 
-function AddRecipeMenu({ onImport }: { onImport: () => void }) {
-  const details = useRef<HTMLDetailsElement>(null)
-  const trigger = useRef<HTMLElement>(null)
-  const [open, setOpen] = useState(false)
-  useEffect(() => {
-    if (!open) return
-    function dismiss(event: PointerEvent) {
-      if (details.current && !details.current.contains(event.target as Node)) {
-        details.current.open = false
-      }
-    }
-    document.addEventListener('pointerdown', dismiss)
-    return () => document.removeEventListener('pointerdown', dismiss)
-  }, [open])
+function AddRecipeMenu({ onImport, label }: { onImport: () => void; label?: string }) {
   return (
-    <details
-      ref={details}
-      className="add-recipe-menu"
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-      onBlur={(event) => {
-        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget))
-          event.currentTarget.open = false
-      }}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape' && event.currentTarget.open) {
-          event.preventDefault()
-          event.currentTarget.open = false
-          trigger.current?.focus()
-        }
-      }}
-    >
-      <summary ref={trigger} className="button primary">
-        <Plus size={16} /> Add recipe <ChevronDown size={16} />
-      </summary>
-      <div className="recipe-options">
-        <a href="#/recipes/new?mode=batch">
-          <Plus size={16} />
-          Create by batch size
-        </a>
-        <a href="#/recipes/new">
-          <Plus size={16} />
-          Create for a brewer
-        </a>
-        <a href="#/recipes/new?mode=program">
-          <Plus size={16} />
-          Create a machine program
-        </a>
-        <a href="#/recipes/create-with-ai">
-          <Sparkles size={16} />
-          Ask the brew assistant
-        </a>
-        <button
-          onClick={() => {
-            if (details.current) details.current.open = false
-            trigger.current?.focus()
-            onImport()
-          }}
-        >
-          <Upload size={16} />
-          Import recipe
-        </button>
-      </div>
-    </details>
+    <ActionsMenu
+      label={label}
+      items={[
+        {
+          label: 'Create by batch size',
+          href: '#/recipes/new?mode=batch',
+          icon: <Plus size={16} />,
+        },
+        { label: 'Create for a brewer', href: '#/recipes/new', icon: <Plus size={16} /> },
+        {
+          label: 'Create a machine program',
+          href: '#/recipes/new?mode=program',
+          icon: <Plus size={16} />,
+        },
+        {
+          label: 'Ask the brew assistant',
+          href: '#/recipes/create-with-ai',
+          icon: <Sparkles size={16} />,
+        },
+        { label: 'Import recipe', onSelect: onImport, icon: <Upload size={16} /> },
+      ]}
+    />
   )
 }
-function RecipeLibrary() {
+function RecipeLibrary({ importFormat }: { importFormat: string | null }) {
   const hub = useHub()
   const [query, setQuery] = useState('')
-  const [importing, setImporting] = useState(false)
+  const importing = importFormat === 'json' || importFormat === 'beerxml'
   const [selected, setSelected] = useState<string[]>([])
   const [shopping, setShopping] = useState(false)
   const [transfer, setTransfer] = useState(false)
@@ -220,8 +224,13 @@ function RecipeLibrary() {
     <>
       <PageTitle
         title="Recipe library"
-        actions={!emptyLibrary && <AddRecipeMenu onImport={() => setImporting(true)} />}
+        actions={
+          !emptyLibrary && (
+            <AddRecipeMenu onImport={() => hub.navigate('/recipes?import=beerxml')} />
+          )
+        }
       />
+      <LocalRecipeDrafts />
       <div className="list-toolbar">
         <SearchBox value={query} onChange={setQuery} placeholder="Search recipes, styles or tags" />
         <div className="inline-actions">
@@ -305,11 +314,20 @@ function RecipeLibrary() {
                 ? 'Create your first recipe, import BeerXML, or ask the brew assistant for a starting point.'
                 : 'Try a different name or style.'
             }
-            action={emptyLibrary && <AddRecipeMenu onImport={() => setImporting(true)} />}
+            action={
+              emptyLibrary && (
+                <AddRecipeMenu
+                  label="Add recipe"
+                  onImport={() => hub.navigate('/recipes?import=beerxml')}
+                />
+              )
+            }
           />
         </div>
       )}
-      {importing && <ImportDialog onClose={() => setImporting(false)} />}{' '}
+      {importing && (
+        <ImportDialog initialFormat={importFormat} onClose={() => hub.navigate('/recipes')} />
+      )}{' '}
       {shopping && <ShoppingList ids={shoppingIDs} onClose={() => setShopping(false)} />}
       {transfer && (
         <TransferDialog
@@ -349,66 +367,169 @@ function metadata(recipe: Recipe) {
   } = recipe as Recipe & Record<string, unknown>
   return extras
 }
-function RecipeEditor({ id }: { id: string }) {
-  const quantity = useRecipeQuantity()
+function batchRecipe(generic: boolean) {
+  const base = newRecipe()
+  if (generic) {
+    base.boil_minutes = 60
+    base.steps.push({
+      name: 'Boil',
+      kind: 'boil',
+      target_c: 100,
+      minutes: 60,
+      location: 0,
+      drain_minutes: 0,
+    })
+  }
+  return base
+}
+
+type IngredientDraft = {
+  calculator?: WaterCalculator
+  recipe: Recipe
+  tags: string
+  metadata: string | null
+  guide: GuideSession | null
+}
+
+function RecipeEditor({ id, route }: { id: string; route: string }) {
   const hub = useHub()
   const isNew = id === 'new'
   const loaded = useResource<Recipe>(isNew ? null : `/recipes/${id}`)
-  const generic = isNew && new URLSearchParams(location.hash.split('?')[1]).get('mode') === 'batch'
-  const [recipe, setRecipe] = useState<Recipe>(() => {
-    if (isNew && hub.draft) return { ...hub.draft, id: '', revision: 0 }
-    const base = newRecipe()
-    if (generic) {
-      base.boil_minutes = 60
-      base.steps.push({
-        name: 'Boil',
-        kind: 'boil',
-        target_c: 100,
-        minutes: 60,
-        location: 0,
-        drain_minutes: 0,
-      })
+  const query = new URLSearchParams(route.split('?')[1])
+  const mode = query.get('mode')
+  const draftID = query.get('draft')
+  const record = isNew ? route : `/recipes/${id}`
+  const [incoming] = useState(() =>
+    isNew && hub.draft ? { ...hub.draft, id: '', revision: 0 } : null
+  )
+  useEffect(() => {
+    if (incoming) hub.setDraft(null)
+  }, [incoming])
+  if (!isNew && loaded.loading) return <Loading label="Opening your recipe…" />
+  if (!isNew && (loaded.error || !loaded.data))
+    return <ErrorBanner message={loaded.error || 'Recipe unavailable.'} retry={loaded.reload} />
+  const initial = incoming ?? loaded.data
+  if (initial?.native_program?.z_program || (isNew && mode === 'z-draft'))
+    return (
+      <ZEditor initial={initial ?? newZRecipe()} draftRecord={record} blank={isNew && !incoming} />
+    )
+  if ((initial && isNative(initial)) || (isNew && mode === 'native')) {
+    const native = initial ?? {
+      ...newRecipe(),
+      kind: 'native-program',
+      source_model: query.get('model') || '',
+      native_program: { id: '', name: '', steps: [] },
     }
-    return base
-  })
-  const [guided, setGuided] = useState(isNew && !hub.draft && !generic)
+    return (
+      <NativeRecipeEditor
+        initial={native}
+        isNew={isNew}
+        draftRecord={record}
+        blank={isNew && !incoming}
+      />
+    )
+  }
+  return (
+    <IngredientEditor
+      id={id}
+      initial={initial}
+      handoff={!!incoming}
+      record={record}
+      generic={mode === 'batch'}
+      draftID={draftID}
+    />
+  )
+}
+
+function IngredientEditor({
+  id,
+  initial,
+  handoff,
+  record,
+  generic,
+  draftID,
+}: {
+  id: string
+  initial: Recipe | null
+  handoff: boolean
+  record: string
+  generic: boolean
+  draftID: string | null
+}) {
+  const quantity = useRecipeQuantity()
+  const hub = useHub()
+  const isNew = id === 'new'
+  const startsGuided = isNew && !generic && !handoff && !draftID
+  const [baseline, setBaseline] = useState<Recipe>(() =>
+    initial && !isNew
+      ? {
+          ...initial,
+          ingredients: initial.ingredients || [],
+          steps: initial.steps || [],
+          tags: initial.tags || [],
+        }
+      : batchRecipe(generic)
+  )
+  const [recipe, setRecipe] = useState<Recipe>(() => (handoff && initial ? initial : baseline))
+  const [guide, setGuide] = useState<GuideSession | null>(() =>
+    startsGuided ? newGuideSession() : null
+  )
   const [viewModel, setViewModel] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [dirty, setDirty] = useState(isNew)
-  const [tagsInput, setTagsInput] = useState(isNew ? (hub.draft?.tags || []).join(', ') : '')
+  const [dirty, setDirty] = useState(handoff)
+  const [tagsInput, setTagsInput] = useState((recipe.tags || []).join(', '))
   const [deploy, setDeploy] = useState(false)
   const [remove, setRemove] = useState(false)
   const [revisions, setRevisions] = useState(false)
   const [advanced, setAdvanced] = useState<string | null>(null)
-  const originalRevision = useRef(0)
-  useEffect(() => {
-    if (loaded.data) {
-      setRecipe({
-        ...loaded.data,
-        ingredients: loaded.data.ingredients || [],
-        steps: loaded.data.steps || [],
-        tags: loaded.data.tags || [],
-      })
+  const [calculator, setCalculator] = useState(emptyWaterCalculator)
+  const localDraft = useAuthoringDraft<IngredientDraft>({
+    scope: 'ingredient-recipe',
+    record,
+    revision: baseline.revision,
+    dirty,
+    value: { recipe, tags: tagsInput, metadata: advanced, guide, calculator },
+    validate: (value) => {
+      const v = value as Partial<IngredientDraft> | null
+      return (
+        !!v?.recipe &&
+        Array.isArray(v.recipe.ingredients) &&
+        Array.isArray(v.recipe.steps) &&
+        typeof v.recipe.name === 'string' &&
+        typeof v.tags === 'string' &&
+        (v.calculator === undefined ||
+          (typeof v.calculator?.absorption === 'string' &&
+            typeof v.calculator.loss === 'string')) &&
+        (v.metadata === null || typeof v.metadata === 'string') &&
+        (v.guide === null ||
+          (!!v.guide?.draft &&
+            Array.isArray(v.guide.draft.grains) &&
+            Array.isArray(v.guide.draft.hops) &&
+            Array.isArray(v.guide.draft.rests) &&
+            Number.isInteger(v.guide.stage) &&
+            v.guide.stage >= 0 &&
+            v.guide.stage < 4))
+      )
+    },
+    restore: (draft) => {
+      setRecipe({ ...draft.recipe, id: baseline.id, revision: baseline.revision })
+      setTagsInput(draft.tags)
+      setAdvanced(draft.metadata)
+      setCalculator(draft.calculator ?? emptyWaterCalculator)
+      setGuide(startsGuided ? draft.guide : null)
+      setDirty(true)
+    },
+    discard: () => {
+      setRecipe(baseline)
+      setTagsInput((baseline.tags || []).join(', '))
       setAdvanced(null)
-      originalRevision.current = loaded.data.revision
-      setTagsInput((loaded.data.tags || []).join(', '))
+      setCalculator(emptyWaterCalculator)
+      setGuide(startsGuided ? newGuideSession() : null)
       setDirty(false)
-    }
-  }, [loaded.data])
-  useEffect(() => {
-    if (isNew) hub.setDraft(null)
-  }, [])
-  useEffect(() => {
-    const listener = (event: BeforeUnloadEvent) => {
-      if (dirty) {
-        event.preventDefault()
-        event.returnValue = ''
-      }
-    }
-    window.addEventListener('beforeunload', listener)
-    return () => window.removeEventListener('beforeunload', listener)
-  }, [dirty])
+      setError('')
+    },
+  })
   function update(patch: Partial<Recipe>) {
     setRecipe((value) => ({ ...value, ...patch }))
     setDirty(true)
@@ -441,7 +562,11 @@ function RecipeEditor({ id }: { id: string }) {
         body: { ...payload, machine_versions: undefined },
       })
       setRecipe(saved)
-      originalRevision.current = saved.revision
+      localDraft.clear()
+      setBaseline(saved)
+      setTagsInput((saved.tags || []).join(', '))
+      setAdvanced(null)
+      setCalculator(emptyWaterCalculator)
       setDirty(false)
       await hub.refresh()
       hub.notify(
@@ -450,7 +575,7 @@ function RecipeEditor({ id }: { id: string }) {
           ? 'Recipe saved with versions for all five brewers.'
           : 'Recipe saved to your library.'
       )
-      if (isNew) hub.navigate(guided ? '/recipes' : `/recipes/${saved.id}`)
+      if (isNew) hub.navigate(guide ? '/recipes' : `/recipes/${saved.id}`)
     } catch (error) {
       setError(errorMessage(error))
     } finally {
@@ -467,22 +592,23 @@ function RecipeEditor({ id }: { id: string }) {
       hub.notify(errorMessage(error), 'error')
     }
   }
-  if (!isNew && loaded.loading) return <Loading label="Opening your recipe…" />
-  if (!isNew && loaded.error) return <ErrorBanner message={loaded.error} retry={loaded.reload} />
-  const nativeRecipe = isNew ? recipe : loaded.data
-  if (nativeRecipe?.native_program?.z_program) return <ZEditor initial={nativeRecipe} />
-  if (nativeRecipe && isNative(nativeRecipe))
-    return <NativeRecipeEditor initial={nativeRecipe} isNew={isNew} />
-  if (guided && isNew)
+  if (guide)
     return (
       <RecipeWizard
+        session={guide}
+        dirty={dirty}
+        notice={localDraft.notice}
+        change={(update) => {
+          setGuide((current) => current && update(current))
+          setDirty(true)
+        }}
         busy={busy}
         error={error}
         save={(draft) => void save(undefined, draft)}
         advanced={(draft) => {
           setRecipe(draft)
           setError('')
-          setGuided(false)
+          setGuide(null)
         }}
         back={() => hub.navigate('/recipes')}
       />
@@ -492,13 +618,16 @@ function RecipeEditor({ id }: { id: string }) {
   const shown = plan ? (plan.recipe.ingredients?.length ? plan.recipe : undefined) : recipe
   const sourceID =
     recipe.provenance?.source_id === 'public-recipes' ? recipe.provenance.catalog_id : undefined
+  const saveAction = {
+    label: 'Save recipe',
+    disabled: busy || !!plan,
+    onSelect: () => void save(),
+    icon: busy ? <Loader2 size={16} className="spin" /> : <Save size={16} />,
+  }
   return (
     <>
       <PageTitle
-        back={() => {
-          if (!dirty || window.confirm('Leave this recipe without saving your changes?'))
-            hub.navigate('/recipes')
-        }}
+        back={() => hub.navigate('/recipes')}
         eyebrow={
           isNew
             ? 'A FRESH START'
@@ -506,27 +635,31 @@ function RecipeEditor({ id }: { id: string }) {
         }
         title={isNew ? 'What will you brew next?' : recipe.name || 'Untitled recipe'}
         actions={
-          <>
-            {!isNew && (
-              <Button
-                variant="secondary"
-                disabled={dirty}
-                onClick={() => setDeploy(true)}
-                title={dirty ? 'Save your changes before sending this recipe' : ''}
-              >
-                <Send size={16} />
-                Send
-              </Button>
-            )}
-            <Button disabled={busy || !!plan} onClick={() => void save()}>
-              {busy ? <Loader2 size={16} className="spin" /> : <Save size={16} />}Save recipe
+          isNew ? (
+            <Button disabled={saveAction.disabled} onClick={saveAction.onSelect}>
+              {saveAction.icon}
+              {saveAction.label}
             </Button>
-          </>
+          ) : (
+            <ActionsMenu
+              items={[
+                saveAction,
+                {
+                  label: 'Send',
+                  icon: <Send size={16} />,
+                  disabled: dirty,
+                  title: dirty ? 'Save your changes before sending this recipe' : undefined,
+                  onSelect: () => setDeploy(true),
+                },
+              ]}
+            />
+          )
         }
       />
+      {localDraft.notice}
       <ErrorBanner message={error} />
       <ReferenceLists />
-      <div className="editor-layout">
+      <div className="editor-layout" inert={busy}>
         <div className="editor-main">
           <section className="panel">
             <SectionHeading
@@ -667,7 +800,15 @@ function RecipeEditor({ id }: { id: string }) {
                   </Field>
                 </div>
               </section>
-              <FermentationPlan recipe={recipe} change={update} />
+              <FermentationPlan
+                recipe={recipe}
+                change={update}
+                calculator={calculator}
+                onCalculatorChange={(next) => {
+                  setCalculator(next)
+                  setDirty(true)
+                }}
+              />
               <ConditioningFields recipe={recipe} change={update} allowPitchStep />
               <section className="panel">
                 <SectionHeading title="Notes for brew day" />
@@ -735,9 +876,9 @@ function RecipeEditor({ id }: { id: string }) {
             <Button
               variant="secondary"
               className="full-width"
-              onClick={() =>
+              onClick={() => {
                 hub.navigate(`/recipes/create-with-ai?recipe=${encodeURIComponent(recipe.id)}`)
-              }
+              }}
             >
               <Sparkles size={15} />
               Ask the brew assistant
@@ -760,7 +901,16 @@ function RecipeEditor({ id }: { id: string }) {
               <Button
                 variant="ghost"
                 onClick={() => {
-                  hub.setDraft({ ...recipe, id: '', revision: 0, name: `${recipe.name} — copy` })
+                  hub.setDraft({
+                    ...recipe,
+                    tags: tagsInput
+                      .split(',')
+                      .map((tag) => tag.trim())
+                      .filter(Boolean),
+                    id: '',
+                    revision: 0,
+                    name: `${recipe.name} — copy`,
+                  })
                   hub.navigate('/recipes/new')
                 }}
               >
@@ -794,6 +944,8 @@ function RecipeEditor({ id }: { id: string }) {
             setBusy(true)
             try {
               await api(`/recipes/${id}`, { method: 'DELETE' })
+              deleteAuthoringDrafts({ scope: 'ingredient-recipe', record, demo: hub.session.demo })
+              setDirty(false)
               await hub.refresh()
               hub.notify('Recipe removed.')
               hub.navigate('/recipes')
@@ -811,7 +963,7 @@ function RecipeEditor({ id }: { id: string }) {
           id={id}
           onClose={() => setRevisions(false)}
           onLoad={(old) => {
-            setRecipe({ ...old, id, revision: originalRevision.current })
+            setRecipe({ ...old, id, revision: baseline.revision })
             setTagsInput((old.tags || []).join(', '))
             setAdvanced('')
             setDirty(true)
@@ -835,6 +987,30 @@ function ImportDialog({
   const [data, setData] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const localDraft = useAuthoringDraft({
+    scope: 'recipe-import',
+    record: initialFormat,
+    revision: 0,
+    value: { format, data },
+    dirty: !!data || format !== initialFormat,
+    validate: (value) => {
+      const draft = value as { format?: string; data?: string } | null
+      return (
+        !!draft &&
+        (draft.format === 'beerxml' || draft.format === 'json') &&
+        typeof draft.data === 'string'
+      )
+    },
+    restore: (draft) => {
+      setFormat(draft.format)
+      setData(draft.data)
+    },
+    discard: () => {
+      setFormat(initialFormat)
+      setData('')
+      setError('')
+    },
+  })
   async function submit() {
     setBusy(true)
     setError('')
@@ -843,10 +1019,13 @@ function ImportDialog({
         method: 'POST',
         body: { format, data },
       })
+      localDraft.clear()
+      setData('')
+      setFormat(initialFormat)
       await hub.refresh()
       hub.notify(`Imported ${items.length} ${items.length === 1 ? 'recipe' : 'recipes'}.`)
-      onClose()
       if (items.length === 1) hub.navigate(`/recipes/${items[0].id}`)
+      else onClose()
     } catch (error) {
       setError(errorMessage(error))
     } finally {
@@ -870,13 +1049,18 @@ function ImportDialog({
         </>
       }
     >
+      {localDraft.notice}
       <p>
-        Import BeerXML, Hub recipes, original PicoPak files, or Z Program Maker JSON. Recipes are added as new library
-        entries.
+        Import BeerXML, Hub recipes, original PicoPak files, or Z Program Maker JSON. Recipes are
+        added as new library entries.
       </p>
       <div className="form-grid">
         <Field label="Format">
-          <select value={format} onChange={(event) => setFormat(event.target.value)}>
+          <select
+            disabled={busy}
+            value={format}
+            onChange={(event) => setFormat(event.target.value)}
+          >
             <option value="beerxml">BeerXML (.xml)</option>
             <option value="json">PicoBrew recipe JSON (.json)</option>
           </select>
@@ -884,6 +1068,7 @@ function ImportDialog({
         <Field label="Choose a file">
           <input
             type="file"
+            disabled={busy}
             accept=".xml,.json,application/json,application/xml,text/xml"
             onChange={async (event) => {
               const file = event.target.files?.[0]
@@ -899,6 +1084,7 @@ function ImportDialog({
         <textarea
           className="code-input"
           rows={10}
+          disabled={busy}
           value={data}
           onChange={(event) => setData(event.target.value)}
           placeholder={format === 'beerxml' ? '<RECIPES>…</RECIPES>' : '{"name": "Your recipe", …}'}

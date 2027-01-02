@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"math"
 	"time"
 
@@ -14,6 +15,16 @@ func (s *Server) seedDemo() error {
 	}
 	if len(existing) > 0 {
 		return nil
+	}
+	// Simulated kegs must never join a real tap list.
+	for _, kind := range []string{tapListKind, kegKind} {
+		saved, e := s.db.List(kind)
+		if e != nil {
+			return e
+		}
+		if len(saved) > 0 {
+			return errors.New("this data folder has a real tap list; choose another folder for --demo")
+		}
 	}
 	now := time.Now().UTC()
 	devices := []domain.Device{{ID: "demo-pro", Name: "Pico Pro · Studio", Model: "pico-pro", Adapter: "simulator", Location: "Brew studio", Enabled: true, CreatedAt: now}, {ID: "demo-s", Name: "Pico S · Test bench", Model: "pico-s", Adapter: "simulator", Location: "Test bench", Enabled: true, CreatedAt: now}, {ID: "demo-z", Name: "Z · Pilot batch", Model: "z", Adapter: "simulator", Location: "Pilot room", Enabled: true, CreatedAt: now}}
@@ -30,7 +41,8 @@ func (s *Server) seedDemo() error {
 		_, _ = s.db.Put("recipe-revision", v.ID+":1", v, 0)
 	}
 	for j, d := range devices {
-		start := now.Add(-time.Duration(j+1) * 24 * time.Hour)
+		// Two weeks apart, so each brew has time to ferment before its keg is filled.
+		start := now.Add(-time.Duration(j+1) * 14 * 24 * time.Hour)
 		b := domain.Brew{ID: "demo-history-" + d.ID, DeviceID: d.ID, DeviceName: d.Name, Model: d.Model, RecipeName: recipes[j%2].Name, RecipeID: recipes[j%2].ID, RecipeRevision: 1, State: "completed", Command: "brew", StartedAt: &start, ObservedAt: start, Source: "simulation", Notes: "Simulated brew history for exploring graphs and exports.", Rating: 4}
 		schedule := recipes[j%2].Steps
 		b.StepNames = make(map[int]string, len(schedule))
@@ -67,6 +79,28 @@ func (s *Server) seedDemo() error {
 			return e
 		}
 	}
-	return nil
+	return s.seedDemoTaps(now)
+}
+
+// seedDemoTaps links the simulated brews to simulated kegs.
+func (s *Server) seedDemoTaps(now time.Time) error {
+	day := func(ago int) *time.Time { at := now.AddDate(0, 0, -ago); return &at }
+	filled := func(ago int) string { return day(ago).Format(time.DateOnly) }
+	porter := kegBeer{Name: "Studio Porter", Brewery: "Brew studio", Style: "Robust Porter", Description: "Cocoa, toasted bread and a clean finish.", ABV: floatPtr(5.8), IBU: floatPtr(28)}
+	pale := kegBeer{Name: "Weekend Pale", Brewery: "Brew studio", Style: "American Pale Ale", Description: "Bright citrus with a soft malt backbone.", ABV: floatPtr(5.1)}
+	kegs := []keg{
+		{ID: "demo-keg-porter", BrewID: "demo-history-demo-z", Tap: 1, TappedAt: day(4), kegDetails: kegDetails{kegBeer: porter, State: "tapped", Liters: floatPtr(9.5), FilledOn: filled(20)}},
+		{ID: "demo-keg-pale", BrewID: "demo-history-demo-s", kegDetails: kegDetails{kegBeer: pale, State: "ready", Liters: floatPtr(9.5), FilledOn: filled(9)}},
+		{ID: "demo-keg-lager", Tap: 3, TappedAt: day(11), kegDetails: kegDetails{kegBeer: kegBeer{Name: "House Lager", Brewery: "Brew studio", Style: "Pale Lager"}, State: "tapped"}},
+		{ID: "demo-keg-new", BrewID: "demo-history-demo-pro", kegDetails: kegDetails{kegBeer: porter, State: "conditioning", FilledOn: filled(1)}},
+	}
+	for i, k := range kegs {
+		k.CreatedAt = now.Add(time.Duration(i) * time.Second)
+		if e := s.db.PutAll(k.write()); e != nil {
+			return e
+		}
+	}
+	_, e := s.db.Put(tapListKind, tapListID, tapList{Name: "Brew studio", Taps: 3, GuestBoard: true, Revision: 1}, 0)
+	return e
 }
 func floatPtr(v float64) *float64 { return &v }

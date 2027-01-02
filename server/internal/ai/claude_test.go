@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -192,10 +193,16 @@ func TestClaudeMissingBinaryAndOutputLimit(t *testing.T) {
 
 func TestClaudeRecipeUsesExistingStructuredDraftParser(t *testing.T) {
 	c := New()
-	c.CLI = &fakeClaudeRunner{auth: `{"loggedIn":true,"authMethod":"claude.ai"}`, response: `{"type":"result","is_error":false,"result":"{\"text\":\"Review this draft\",\"recipe\":{\"name\":\"Pale ale\"}}"}`}
+	runner := &fakeClaudeRunner{auth: `{"loggedIn":true,"authMethod":"claude.ai"}`, response: `{"type":"result","is_error":false,"result":"{\"text\":\"Review this draft\",\"recipe\":{\"name\":\"Pale ale\"}}"}`}
+	c.CLI = runner
 	result, err := c.Assist(context.Background(), Config{Provider: "anthropic", AuthMode: AuthSubscription, Enabled: true}, "", Request{Mode: "recipe"}, nil)
 	if err != nil || result.Text != "Review this draft" || !strings.Contains(string(result.Recipe), "Pale ale") {
 		t.Fatalf("recipe parse: %+v %v", result, err)
+	}
+	args := runner.commands[len(runner.commands)-1].Args
+	i := slices.Index(args, "--system-prompt")
+	if i < 0 || i+1 >= len(args) || args[i+1] != systemPrompt {
+		t.Error("Claude subscription is missing the shared system prompt")
 	}
 }
 

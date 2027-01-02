@@ -1,0 +1,516 @@
+.tap-grid,
+.keg-list,
+.tap-board ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.empty-tap {
+  color: var(--hub-subtle);
+  font-weight: 400;
+}
+.tap-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr));
+  gap: 16px;
+  margin-bottom: 22px;
+}
+.tap-card {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  overflow-wrap: anywhere;
+  h2 {
+    margin: 4px 0 8px;
+  }
+  p:not(.eyebrow) {
+    margin: 0 0 4px;
+    color: var(--hub-muted);
+  }
+  small {
+    color: var(--hub-subtle);
+    font-size: 0.875rem;
+  }
+}
+.tap-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 18px;
+}
+.brew-serving-kegs .section-heading {
+  flex-wrap: wrap;
+}
+.brew-serving-kegs .muted {
+  margin-bottom: 0;
+}
+.keg-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 16px;
+  align-items: center;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--hub-line);
+  overflow-wrap: anywhere;
+  &:first-child {
+    padding-top: 0;
+  }
+  &:last-child {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+  > div:first-child {
+    display: grid;
+    justify-items: start;
+    gap: 3px;
+  }
+  h3 {
+    margin: 0;
+  }
+  span,
+  small {
+    color: var(--hub-muted);
+    font-size: 0.875rem;
+  }
+}
+.keg-actions {
+  display: flex;
+  gap: 4px;
+}
+.finished-kegs summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.finished-kegs .keg-list {
+  margin-top: 16px;
+}
+.guest-preview {
+  padding: 16px 18px;
+  border-radius: 8px;
+  background: var(--hub-inset);
+  overflow-wrap: anywhere;
+  h3 {
+    margin: 4px 0 6px;
+  }
+  p:not(.eyebrow) {
+    margin: 0 0 4px;
+    color: var(--hub-muted);
+  }
+}
+.tap-board {
+  min-height: calc(100 * var(--board-vh, 1vh));
+  max-width: 2400px;
+  margin: 0 auto;
+  padding: clamp(24px, 4 * var(--board-vw, 1vw), 64px);
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: clamp(20px, 3 * var(--board-vw, 1vw), 40px);
+  }
+  h1 {
+    margin: 0;
+    font-size: clamp(2rem, 4 * var(--board-vw, 1vw), 3.5rem);
+    overflow-wrap: anywhere;
+  }
+  .simulation-badge {
+    display: inline-block;
+  }
+  ol {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
+    gap: 0 clamp(28px, 4 * var(--board-vw, 1vw), 64px);
+  }
+  li {
+    display: grid;
+    grid-template-columns: 2.8em minmax(0, 1fr);
+    align-items: baseline;
+    padding: clamp(18px, 2 * var(--board-vw, 1vw), 28px) 0;
+    border-top: 1px solid var(--hub-line);
+    font-size: clamp(1rem, 1.3 * var(--board-vw, 1vw), 1.3rem);
+    overflow-wrap: anywhere;
+  }
+  h2 {
+    margin: 0 0 6px;
+    font-size: 1.7em;
+  }
+  p {
+    margin: 0 0 6px;
+    color: var(--hub-muted);
+    line-height: 1.5;
+  }
+  .tap-description {
+    color: var(--hub-ink);
+  }
+  strong {
+    font-weight: 600;
+  }
+}
+.tap-number {
+  color: var(--hub-copper);
+  font-size: 1.7em;
+  font-weight: 600;
+}
+// A design replaces the Hub's color variables inside the canvas.
+.board-canvas {
+  position: relative;
+  min-height: calc(100 * var(--board-vh, 1vh));
+  background-color: var(--hub-paper);
+  color: var(--hub-ink);
+}
+.board-canvas[data-layout] {
+  --board-edge: 1px solid var(--hub-line);
+  // Patterns stay faint so they do not get in the way of the text. Keep the
+  // strength in step with boardPatternStrength in board_design.go.
+  --board-mark: color-mix(in srgb, var(--hub-line) 30%, var(--hub-paper));
+  h1,
+  h2,
+  .tap-number {
+    font-family: var(--board-font);
+  }
+  li {
+    border-top: var(--board-edge);
+    font-size: max(1rem, clamp(1rem, 1.3 * var(--board-vw, 1vw), 1.3rem) * var(--board-scale));
+  }
+  &[data-borders='none'] {
+    --board-edge: 0 solid transparent;
+  }
+  &[data-borders='double'] {
+    --board-edge: 4px double var(--hub-line);
+  }
+  &[data-borders='dashed'] {
+    --board-edge: 2px dashed var(--hub-line);
+  }
+  &[data-pattern='dots'] {
+    background-image: radial-gradient(var(--board-mark) 2px, transparent 2px);
+    background-size: 24px 24px;
+  }
+  &[data-pattern='grid'] {
+    background-image:
+      linear-gradient(var(--board-mark) 1px, transparent 1px),
+      linear-gradient(90deg, var(--board-mark) 1px, transparent 1px);
+    background-size: 32px 32px;
+  }
+  &[data-pattern='stripes'] {
+    background-image: repeating-linear-gradient(
+      135deg,
+      var(--board-mark) 0 2px,
+      transparent 2px 18px
+    );
+  }
+  &:not([data-numbers='plain']) {
+    li {
+      grid-template-columns: auto minmax(0, 1fr);
+      column-gap: 1em;
+    }
+    .tap-number {
+      display: grid;
+      place-items: center;
+      align-self: start;
+      min-width: 1.5em;
+      height: 1.5em;
+      line-height: 1;
+    }
+  }
+  &[data-numbers='circle'] .tap-number {
+    border: 2px solid currentColor;
+    border-radius: 50%;
+  }
+  &[data-numbers='block'] .tap-number {
+    border-radius: 0.2em;
+    background: var(--hub-copper);
+    color: var(--hub-paper);
+  }
+  &[data-layout='cards'] {
+    ol {
+      gap: clamp(16px, 2 * var(--board-vw, 1vw), 32px);
+    }
+    li {
+      padding: clamp(18px, 2 * var(--board-vw, 1vw), 32px);
+      border: var(--board-edge);
+      border-radius: 12px;
+      background: var(--hub-surface);
+    }
+  }
+  &[data-layout='centered'] {
+    text-align: center;
+    header {
+      flex-direction: column;
+      justify-content: center;
+    }
+    li {
+      grid-template-columns: minmax(0, 1fr);
+      justify-items: center;
+      align-content: start;
+      gap: 8px;
+    }
+  }
+}
+// On a wall screen the taps share the whole height. Sizes are percentages of a
+// 16:9 screen and come from wallPlans in boardDesign.ts.
+@mixin wall-screen {
+  --board-unit: min(var(--board-vh, 1vh), 0.5625 * var(--board-vw, 1vw));
+  .tap-board {
+    display: flex;
+    flex-direction: column;
+    max-width: none;
+    padding: calc(4.5 * var(--board-unit)) calc(3.5 * var(--board-vw, 1vw));
+  }
+  header {
+    margin-bottom: calc(3 * var(--board-unit));
+  }
+  h1 {
+    font-size: calc(6 * var(--board-unit));
+  }
+  p {
+    line-height: 1.3;
+  }
+  h2,
+  p {
+    margin-bottom: calc(0.5 * var(--board-unit));
+  }
+  .tap-board > p {
+    font-size: calc(2.6 * var(--board-unit));
+  }
+  ol {
+    flex: 1;
+    grid-template-columns: repeat(var(--board-columns), minmax(0, 1fr));
+    // Each tap spans space, number, beer, space, so names line up across a row.
+    grid-auto-rows: 1fr auto auto 1fr;
+    column-gap: calc(3 * var(--board-vw, 1vw));
+  }
+  li {
+    grid-row: span 4;
+    grid-template-rows: subgrid;
+    row-gap: 0;
+    padding: calc(1.5 * var(--board-unit)) 0;
+    font-size: calc(var(--board-text) * var(--board-unit));
+  }
+  h2 {
+    font-size: calc(var(--board-name) * var(--board-unit));
+    line-height: 1.1;
+  }
+  li > * {
+    grid-row: 2;
+  }
+  .tap-number {
+    font-size: calc(0.8 * var(--board-name) * var(--board-unit));
+  }
+  &[data-layout='cards'] {
+    --board-gap: calc(var(--board-vw, 1vw));
+    // A row gap would also open up between the rows inside each card.
+    ol {
+      gap: 0 var(--board-gap);
+      margin-bottom: calc(-1 * var(--board-gap));
+    }
+    li {
+      margin-bottom: var(--board-gap);
+      padding: calc(0.9 * var(--board-unit)) calc(1.5 * var(--board-vw, 1vw));
+    }
+  }
+  &[data-layout='centered'] {
+    .tap-number {
+      margin-bottom: calc(var(--board-unit));
+    }
+    li > :not(.tap-number) {
+      grid-row: 3;
+    }
+  }
+}
+// Some TV browsers report a 1080p screen as 960x540.
+@media (min-width: 950px) and (min-height: 500px) and (min-aspect-ratio: 5/4) {
+  .board-canvas[data-layout][data-wall] {
+    @include wall-screen;
+  }
+}
+.board-picture {
+  --board-vh: 10.8px;
+  --board-vw: 19.2px;
+  position: relative;
+  aspect-ratio: 16/9;
+  overflow: hidden;
+  border: 1px solid var(--hub-line);
+  border-radius: 8px;
+  > div {
+    position: absolute;
+    overflow: hidden;
+    transform-origin: 0 0;
+  }
+  .board-canvas[data-layout][data-wall] {
+    @include wall-screen;
+  }
+}
+.board-draft {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+.board-designer {
+  display: grid;
+  grid-template-columns: minmax(290px, 1fr) minmax(0, 2fr);
+  gap: 22px;
+  align-items: start;
+  > div {
+    display: grid;
+    gap: 22px;
+  }
+  .panel,
+  .field {
+    margin: 0;
+  }
+  small {
+    color: var(--hub-muted);
+    font-size: 0.875rem;
+  }
+  // These stay focusable while they wait, so keyboard users keep their place.
+  .button[aria-disabled='true'] {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+}
+.board-designer > .board-side {
+  position: sticky;
+  top: 20px;
+}
+.board-preview {
+  z-index: 1;
+  .error-banner {
+    margin: 0 0 12px;
+  }
+}
+.board-below {
+  margin: 0 0 12px;
+}
+.board-save {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+  p {
+    flex: 1 1 200px;
+    margin: 0;
+  }
+}
+.board-hidden {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.board-request {
+  display: grid;
+  gap: 12px;
+  p {
+    margin: 0;
+  }
+  .button {
+    justify-self: start;
+  }
+  .error-banner {
+    margin: 0;
+  }
+}
+.board-reply {
+  overflow-wrap: anywhere;
+  &:empty {
+    display: none;
+  }
+}
+.board-looks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 130px), 1fr));
+  gap: 16px 12px;
+  li {
+    position: relative;
+  }
+  button {
+    display: grid;
+    gap: 2px;
+    width: 100%;
+    padding: 8px 0 0;
+    text-align: left;
+    font-weight: 600;
+    // The picture is part of the button.
+    &::after {
+      content: '';
+      position: absolute;
+      inset: -4px;
+      border-radius: 10px;
+    }
+    &[aria-pressed='true']::after {
+      outline: 2px solid var(--hub-accent);
+    }
+    &:focus-visible {
+      outline: none;
+      &::after {
+        outline: 3px solid var(--hub-copper);
+      }
+    }
+  }
+  small {
+    font-weight: 400;
+  }
+}
+@media (max-width: 1000px) {
+  .board-designer {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    > .board-side {
+      display: contents;
+    }
+  }
+  .board-preview {
+    order: -2;
+    .board-picture {
+      max-width: 480px;
+    }
+  }
+  .board-notes {
+    order: -1;
+  }
+}
+// The picture stays in view while the owner asks for changes below it, unless the
+// window is too short to show both.
+@media (max-width: 1000px) and (min-height: 600px) {
+  .board-preview {
+    position: sticky;
+    top: 0;
+  }
+  .board-designer :is(textarea, button) {
+    scroll-margin-top: 400px;
+  }
+}
+@media (max-width: 580px) {
+  .board-preview.panel {
+    padding: 10px;
+  }
+  .board-save {
+    justify-content: flex-end;
+    margin-bottom: 8px;
+    p {
+      flex-basis: 100%;
+    }
+  }
+}
+@media (max-width: 580px) {
+  .keg-list li {
+    grid-template-columns: minmax(0, 1fr) auto;
+    > div:first-child {
+      grid-column: 1 / -1;
+    }
+    .badge {
+      justify-self: start;
+    }
+  }
+}

@@ -14,7 +14,7 @@ and leaves an uncertain command for the owner to review.
 | PicoStill | Start, essential-oils, cleaning and stop commands. While a program runs, the pump and fan controls show the reported settings for the selected output. The page also displays reported temperatures and pressure. No recipe catalog, heater controls or front-panel view is invented. |
 | PicoFerm | Start or stop recording fermentation, take a reading, set the interval while idle, or calibrate pressure. A manual reading can retry a sensor fault. The page shows temperature, native pressure and battery, without brew or heater controls. |
 
-To follow a keg in the Hub, open its batch in **Brew journal**, select **Ferment**, and choose the PicoFerm. Start recording on the PicoFerm or its Hub page, then attach that recording to the batch. The brewer can be off. [Linking, moving and reconnecting a PicoFerm](device-connections.md)
+To follow a keg in the Hub, open its batch in **Brew journal**, select **Actions → Ferment**, and choose the PicoFerm. Start recording on the PicoFerm or its Hub page, then attach that recording to the batch. The brewer can be off. [Linking, moving and reconnecting a PicoFerm](device-connections.md)
 
 PicoFerm calibration requires an explicit confirmation after removing the unit
 from its keg or adapter, removing its GRAY seal and fully depressurizing it.
@@ -29,7 +29,7 @@ including Fahrenheit temperatures and the normalized PicoStill kPa channel.
 
 ## Z recipes and front panel
 
-Choose **Send** to save a program on a connected standalone Z. The Hub checks the individual module’s step limit before transfer and reads back the saved program. Select **Brew Recipe** on the dial, or start the saved recipe from the website or Hub when ready. Each module stores up to 16 programs. Updated modules accept up to 20 steps in a Z Program Maker file. Earlier firmware and the other Z recipe formats accept up to 15 steps.
+Choose **Actions → Send** in the program editor to save a program on a connected standalone Z. The Hub checks the individual module’s step limit before transfer and reads back the saved program. Select **Brew Recipe** on the dial, or start the saved recipe from the website or Hub when ready. Each module stores up to 16 programs. Updated modules accept up to 20 steps in a Z Program Maker file. Earlier firmware and the other Z recipe formats accept up to 15 steps.
 
 | Recipe in the Hub | What the Z runs |
 | --- | --- |

@@ -251,7 +251,7 @@ func TestOpenAPIModelDiscoveryDescribesSavedAndUnsavedCredentials(t *testing.T) 
 		t.Fatalf("GET discovery query parameters: %v", params)
 	}
 	provider := params[0].(map[string]any)
-	if provider["name"] != "provider" || provider["in"] != "query" || provider["required"] != false || !reflect.DeepEqual(provider["schema"].(map[string]any)["enum"], []any{"openai", "anthropic", "gemini"}) {
+	if provider["name"] != "provider" || provider["in"] != "query" || provider["required"] != false || !reflect.DeepEqual(provider["schema"].(map[string]any)["enum"], []any{"openai", "anthropic", "gemini", "local"}) {
 		t.Fatalf("provider query does not match routing: %v", provider)
 	}
 	authMode := params[1].(map[string]any)

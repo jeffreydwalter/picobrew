@@ -1,8 +1,12 @@
+import { ActionsMenu } from '../components/ActionsMenu'
 import { ConditioningFields } from '../components/FermentationPlan'
 import { ArchivedIngredients } from '../components/ArchivedIngredients'
 import { RecipeStyleField } from '../components/RecipeStyleField'
 import { BeerCrafter } from '../components/BeerCrafter'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useAuthoringDraft } from '../components/AuthoringDraft'
+import { deleteAuthoringDrafts } from '../lib/authoringDrafts'
+import { isNativeDraft, programRecord } from '../lib/programDraft'
 import { Copy, Download, History, Save, Send, Trash2 } from 'lucide-react'
 import type { CatalogDetail, Recipe } from '../types'
 import { useHub, useResource } from '../context'
@@ -26,19 +30,31 @@ import { TransferDialog } from '../components/TransferDialog'
 export default function NativeRecipeEditor({
   initial,
   isNew,
+  blank = false,
+  draftRecord,
 }: {
   initial: Recipe
   isNew: boolean
+  blank?: boolean
+  draftRecord?: string
 }) {
   const hub = useHub()
-  const [recipe, setRecipe] = useState<Recipe>(() => ({
+  const [saved, setSaved] = useState<Recipe>(() => ({
     ...initial,
     tags: initial.tags || [],
     native_program: initial.native_program
       ? copyProgram(initial.native_program)
       : { id: '', name: initial.name, steps: [] },
   }))
-  const [dirty, setDirty] = useState(isNew)
+  const [recipe, setRecipe] = useState(saved)
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  const [dirty, setDirty] = useState(isNew && !blank)
   const [tags, setTags] = useState((initial.tags || []).join(', '))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -77,16 +93,29 @@ export default function NativeRecipeEditor({
     })
       ? archived.z_pak
       : undefined
-  useEffect(() => {
-    const listener = (event: BeforeUnloadEvent) => {
-      if (dirty) {
-        event.preventDefault()
-        event.returnValue = ''
-      }
-    }
-    window.addEventListener('beforeunload', listener)
-    return () => window.removeEventListener('beforeunload', listener)
-  }, [dirty])
+  const target = {
+    scope: 'native-program',
+    record: programRecord(initial, draftRecord),
+    demo: hub.session.demo,
+  }
+  const draft = useAuthoringDraft({
+    ...target,
+    revision: saved.revision,
+    dirty,
+    value: { recipe, tags },
+    validate: isNativeDraft,
+    restore: (value) => {
+      setRecipe({ ...value.recipe, id: saved.id, revision: saved.revision })
+      setTags(value.tags)
+      setDirty(true)
+    },
+    discard: () => {
+      setRecipe(saved)
+      setTags((saved.tags || []).join(', '))
+      setError('')
+      setDirty(false)
+    },
+  })
   function update(patch: Partial<Recipe>) {
     setRecipe((value) => ({ ...value, ...patch }))
     setDirty(true)
@@ -114,46 +143,59 @@ export default function NativeRecipeEditor({
             .filter(Boolean),
         },
       })
+      draft.clear()
+      setSaved(saved)
       setRecipe(saved)
+      setTags((saved.tags || []).join(', '))
       setDirty(false)
       await hub.refresh()
       hub.notify(`${kindLabel(saved.kind, saved.source_model)} saved to your library.`)
-      if (isNew) hub.navigate(`/recipes/${saved.id}`)
+      if (isNew && mounted.current) hub.navigate(`/recipes/${saved.id}`)
     } catch (error) {
       setError(errorMessage(error))
     } finally {
       setBusy(false)
     }
   }
+  const saveAction = {
+    label: busy ? 'Saving…' : 'Save program',
+    disabled: busy,
+    onSelect: () => void save(),
+    icon: <Save size={16} />,
+  }
   return (
     <>
       <PageTitle
-        back={() => {
-          if (!dirty || window.confirm('Leave this program without saving your changes?'))
-            hub.navigate('/recipes')
-        }}
+        back={() => hub.navigate('/recipes')}
         eyebrow={`${kindLabel(recipe.kind, recipe.source_model).toUpperCase()} · ${isNew ? 'NEW PROGRAM' : `REVISION ${recipe.revision}`}${dirty ? ' · UNSAVED CHANGES' : ''}`}
         title={recipe.name || 'Untitled program'}
         description="Preview a transfer to check the brewer’s firmware and available recipe slots."
         actions={
-          <>
-            {!isNew && (
-              <Button
-                variant="secondary"
-                disabled={dirty || busy}
-                onClick={() => setTransfer(true)}
-              >
-                <Send size={16} />
-                Send
-              </Button>
-            )}
-            <Button disabled={busy} onClick={() => void save()}>
-              <Save size={16} />
-              {busy ? 'Saving…' : 'Save program'}
+          isNew ? (
+            <Button disabled={saveAction.disabled} onClick={saveAction.onSelect}>
+              {saveAction.icon}
+              {saveAction.label}
             </Button>
-          </>
+          ) : (
+            <ActionsMenu
+              items={[
+                saveAction,
+                {
+                  label: 'Send',
+                  icon: <Send size={16} />,
+                  disabled: dirty || busy,
+                  onSelect: () => setTransfer(true),
+                },
+              ]}
+            />
+          )
         }
       />
+      {draft.notice && (
+        <fieldset className="program-fieldset" aria-label="Local draft" disabled={busy}>
+          {draft.notice}
+        </fieldset>
+      )}
       <ErrorBanner message={error} />
       <dl className="program-overview" aria-label="Program summary">
         <div>
@@ -169,171 +211,179 @@ export default function NativeRecipeEditor({
           <dd>{programTiming(program, recipe.source_model)}</dd>
         </div>
       </dl>
-      <div className={isNew ? undefined : 'editor-layout'}>
-        <div className="editor-main">
-          <BeerCrafter recipe={recipe} />
-          {recipe.kind !== 'maintenance' && <ConditioningFields recipe={recipe} change={update} />}
-          <section className="panel">
-            <SectionHeading
-              title={recipe.kind === 'maintenance' ? 'Program details' : 'Recipe details'}
-            />
-            <div className="form-grid">
-              <Field label="Program name">
-                <input
-                  value={recipe.name}
-                  maxLength={targetModel ? (targetModel === 'zymatic' ? 20 : 31) : 100}
-                  onChange={(event) =>
-                    update({
-                      name: event.target.value,
-                      native_program: { ...program, name: event.target.value },
-                    })
-                  }
+      <fieldset className="program-fieldset" disabled={busy}>
+        <div className={isNew ? undefined : 'editor-layout'}>
+          <div className="editor-main">
+            <BeerCrafter recipe={recipe} />
+            {recipe.kind !== 'maintenance' && (
+              <ConditioningFields recipe={recipe} change={update} />
+            )}
+            <section className="panel">
+              <SectionHeading
+                title={recipe.kind === 'maintenance' ? 'Program details' : 'Recipe details'}
+              />
+              <div className="form-grid">
+                <Field label="Program name">
+                  <input
+                    value={recipe.name}
+                    maxLength={targetModel ? (targetModel === 'zymatic' ? 20 : 31) : 100}
+                    onChange={(event) =>
+                      update({
+                        name: event.target.value,
+                        native_program: { ...program, name: event.target.value },
+                      })
+                    }
+                  />
+                </Field>
+                <RecipeStyleField value={recipe.style} change={(style) => update({ style })} />
+              </div>
+              <Field label="Description">
+                <textarea
+                  rows={2}
+                  value={recipe.description}
+                  onChange={(event) => update({ description: event.target.value })}
                 />
               </Field>
-              <RecipeStyleField value={recipe.style} change={(style) => update({ style })} />
-            </div>
-            <Field label="Description">
-              <textarea
-                rows={2}
-                value={recipe.description}
-                onChange={(event) => update({ description: event.target.value })}
-              />
-            </Field>
-            <div className="form-grid">
-              <Field label="Program type">
-                <select
-                  disabled={!!program.z_pak || !!program.z_cloud}
-                  value={recipe.kind}
-                  onChange={(event) => update({ kind: event.target.value })}
+              <div className="form-grid">
+                <Field label="Program type">
+                  <select
+                    disabled={!!program.z_pak || !!program.z_cloud}
+                    value={recipe.kind}
+                    onChange={(event) => update({ kind: event.target.value })}
+                  >
+                    <option value="native-program">
+                      {kindLabel('native-program', recipe.source_model)}
+                    </option>
+                    <option value="maintenance">Cleaning program</option>
+                  </select>
+                </Field>
+                <Field
+                  label="Source machine"
+                  hint="Flow paths follow the original program for this machine."
                 >
-                  <option value="native-program">
-                    {kindLabel('native-program', recipe.source_model)}
-                  </option>
-                  <option value="maintenance">Cleaning program</option>
-                </select>
+                  <input readOnly value={modelLabel(recipe.source_model)} />
+                </Field>
+              </div>
+              <Field label="Tags">
+                <input
+                  value={tags}
+                  onChange={(event) => {
+                    setTags(event.target.value)
+                    setDirty(true)
+                  }}
+                />
               </Field>
-              <Field
-                label="Source machine"
-                hint="Flow paths follow the original program for this machine."
-              >
-                <input readOnly value={modelLabel(recipe.source_model)} />
-              </Field>
-            </div>
-            <Field label="Tags">
-              <input
-                value={tags}
-                onChange={(event) => {
-                  setTags(event.target.value)
-                  setDirty(true)
-                }}
-              />
-            </Field>
-            {recipe.kind !== 'maintenance' && !original.loading && !original.data?.brew_sheet && (
-              <ArchivedIngredients product={original.data?.marketplace} />
-            )}
-          </section>
-          <section className="panel">
-            {recoverKit && (
-              <Button
-                variant="secondary"
-                onClick={() =>
-                  update({ native_program: { ...program, z_pak: structuredClone(recoverKit) } })
-                }
-              >
-                Restore original Z adapter settings
-              </Button>
-            )}
-            <ProgramFields
-              title={kindLabel(recipe.kind, recipe.source_model)}
-              model={recipe.source_model}
-              archived
-              targetModel={targetModel}
-              program={program}
-              onChange={(value) => update({ native_program: value })}
-            />
-          </section>
-          <section className="panel">
-            <SectionHeading title="Preparation & notes" />
-            <Field label="Program notes">
-              <textarea
-                rows={5}
-                value={recipe.notes}
-                onChange={(event) => update({ notes: event.target.value })}
-              />
-            </Field>
-            <Provenance value={recipe.provenance} />
-          </section>
-        </div>
-        <aside className="editor-aside">
-          {!isNew && (
-            <div className="editor-tools">
-              <Button
-                variant="ghost"
-                disabled={dirty || busy}
-                onClick={async () => {
-                  try {
-                    await download(
-                      `/recipes/${recipe.id}/export?format=json`,
-                      `${slug(recipe.name)}.json`
-                    )
-                  } catch (error) {
-                    setError(errorMessage(error))
+              {recipe.kind !== 'maintenance' && !original.loading && !original.data?.brew_sheet && (
+                <ArchivedIngredients product={original.data?.marketplace} />
+              )}
+            </section>
+            <section className="panel">
+              {recoverKit && (
+                <Button
+                  variant="secondary"
+                  onClick={() =>
+                    update({ native_program: { ...program, z_pak: structuredClone(recoverKit) } })
                   }
-                }}
-              >
-                <Download size={15} />
-                Export program JSON
-              </Button>
-              {program.z_pak && (
+                >
+                  Restore original Z adapter settings
+                </Button>
+              )}
+              <ProgramFields
+                title={kindLabel(recipe.kind, recipe.source_model)}
+                model={recipe.source_model}
+                archived
+                targetModel={targetModel}
+                program={program}
+                onChange={(value) => update({ native_program: value })}
+              />
+            </section>
+            <section className="panel">
+              <SectionHeading title="Preparation & notes" />
+              <Field label="Program notes">
+                <textarea
+                  rows={5}
+                  value={recipe.notes}
+                  onChange={(event) => update({ notes: event.target.value })}
+                />
+              </Field>
+              <Provenance value={recipe.provenance} />
+            </section>
+          </div>
+          <aside className="editor-aside">
+            {!isNew && (
+              <div className="editor-tools">
                 <Button
                   variant="ghost"
                   disabled={dirty || busy}
                   onClick={async () => {
                     try {
                       await download(
-                        `/recipes/${recipe.id}/export?format=z-picopak`,
-                        `${slug(recipe.name)}-z-picopak.json`
+                        `/recipes/${recipe.id}/export?format=json`,
+                        `${slug(recipe.name)}.json`
                       )
                     } catch (error) {
                       setError(errorMessage(error))
                     }
                   }}
                 >
-                  <Download size={15} /> Export for Z PicoPak adapter
+                  <Download size={15} />
+                  Export program JSON
                 </Button>
-              )}
-              <p className="help-text">
-                Machine-only programs use JSON. BeerXML export requires an ingredient recipe.
-              </p>
-              <Button variant="ghost" onClick={() => setRevisions(true)}>
-                <History size={15} />
-                Revision history
-              </Button>
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  const name = `${recipe.name} copy`
-                  hub.setDraft({
-                    ...recipe,
-                    id: '',
-                    revision: 0,
-                    name,
-                    native_program: { ...copyProgram(program), name },
-                  })
-                  hub.navigate('/recipes/new')
-                }}
-              >
-                <Copy size={15} />
-                Duplicate program
-              </Button>
-              <Button variant="ghost" className="danger-text" onClick={() => setRemove(true)}>
-                <Trash2 size={15} />
-                Delete program
-              </Button>
-            </div>
-          )}
-        </aside>
-      </div>
+                {program.z_pak && (
+                  <Button
+                    variant="ghost"
+                    disabled={dirty || busy}
+                    onClick={async () => {
+                      try {
+                        await download(
+                          `/recipes/${recipe.id}/export?format=z-picopak`,
+                          `${slug(recipe.name)}-z-picopak.json`
+                        )
+                      } catch (error) {
+                        setError(errorMessage(error))
+                      }
+                    }}
+                  >
+                    <Download size={15} /> Export for Z PicoPak adapter
+                  </Button>
+                )}
+                <p className="help-text">
+                  Machine-only programs use JSON. BeerXML export requires an ingredient recipe.
+                </p>
+                <Button variant="ghost" onClick={() => setRevisions(true)}>
+                  <History size={15} />
+                  Revision history
+                </Button>
+                <Button
+                  variant="ghost"
+                  onClick={() => {
+                    const name = `${recipe.name} copy`
+                    hub.setDraft({
+                      ...recipe,
+                      id: '',
+                      revision: 0,
+                      tags: tags
+                        .split(',')
+                        .map((tag) => tag.trim())
+                        .filter(Boolean),
+                      name,
+                      native_program: { ...copyProgram(program), name },
+                    })
+                    hub.navigate('/recipes/new')
+                  }}
+                >
+                  <Copy size={15} />
+                  Duplicate program
+                </Button>
+                <Button variant="ghost" className="danger-text" onClick={() => setRemove(true)}>
+                  <Trash2 size={15} />
+                  Delete program
+                </Button>
+              </div>
+            )}
+          </aside>
+        </div>
+      </fieldset>
       {transfer && (
         <TransferDialog
           recipes={[recipe]}
@@ -366,8 +416,10 @@ export default function NativeRecipeEditor({
             setBusy(true)
             try {
               await api(`/recipes/${recipe.id}`, { method: 'DELETE' })
+              deleteAuthoringDrafts(target)
+              setDirty(false)
               await hub.refresh()
-              hub.navigate('/recipes')
+              if (mounted.current) hub.navigate('/recipes')
             } catch (error) {
               setError(errorMessage(error))
               setRemove(false)

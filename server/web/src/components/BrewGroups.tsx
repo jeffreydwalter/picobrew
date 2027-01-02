@@ -9,6 +9,8 @@ import { StockZTemperatureLimits, type StockZTemperatureLimit } from './StockZTe
 import { StockZDialLabels, type StockZLabelChange } from './StockZDialLabels'
 import type { Ingredient } from '../types'
 import { Button, ErrorBanner, Field, Modal } from './ui'
+import { useAuthoringDraft } from './AuthoringDraft'
+import { deleteAuthoringDrafts } from '../lib/authoringDrafts'
 
 export interface BrewGroup {
   id: string
@@ -129,25 +131,56 @@ function BrewGroupEditor({
   onClose: () => void
   onSaved: (message: string) => void
 }) {
+  const { session } = useHub()
   const [name, setName] = useState(group?.name || '')
   const [members, select] = useState(group?.device_ids || [])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [removing, setRemoving] = useState(false)
+  const savedMembers = group?.device_ids || []
+  const draft = useAuthoringDraft({
+    scope: 'brew-group',
+    record: group?.id || 'new',
+    revision: group?.revision || 0,
+    value: { name, members },
+    dirty:
+      name !== (group?.name || '') ||
+      members.length !== savedMembers.length ||
+      members.some((id) => !savedMembers.includes(id)),
+    validate: (value) => {
+      const data = value as Partial<{ name: string; members: string[] }> | null
+      return (
+        typeof data?.name === 'string' &&
+        data.name.length <= 80 &&
+        Array.isArray(data.members) &&
+        data.members.length <= 16 &&
+        data.members.every((id) => typeof id === 'string' && !!id)
+      )
+    },
+    restore: (value) => {
+      setName(value.name)
+      select(value.members)
+    },
+    discard: () => {
+      setName(group?.name || '')
+      select(savedMembers)
+    },
+  })
   async function save() {
     setBusy(true)
     setError('')
     try {
       if (group && removing) {
         await api(`/brew-groups/${group.id}?revision=${group.revision}`, { method: 'DELETE' })
-        onSaved('Machines ungrouped.')
+        deleteAuthoringDrafts({ demo: session.demo, scope: 'brew-group', record: group.id })
       } else {
         await api(group ? `/brew-groups/${group.id}` : '/brew-groups', {
           method: group ? 'PUT' : 'POST',
           body: { name: name.trim(), device_ids: members, revision: group?.revision || 0 },
         })
-        onSaved('Brew group saved.')
       }
+      draft.clear()
+      onSaved(removing ? 'Machines ungrouped.' : 'Brew group saved.')
     } catch (e) {
       setError(errorMessage(e))
       setBusy(false)
@@ -172,7 +205,7 @@ function BrewGroupEditor({
             disabled={busy}
             onClick={() => (removing ? setRemoving(false) : close())}
           >
-            Cancel
+            {removing ? 'Cancel' : 'Close'}
           </Button>
           <Button
             variant={removing ? 'danger' : 'primary'}
@@ -192,6 +225,7 @@ function BrewGroupEditor({
         </p>
       ) : (
         <>
+          {draft.notice}
           <Field label="Group name">
             <input
               value={name}
@@ -204,7 +238,7 @@ function BrewGroupEditor({
             <legend>Machines</legend>
             {[
               ...devices,
-              ...(group?.device_ids || [])
+              ...Array.from(new Set([...savedMembers, ...members]))
                 .filter((id) => !devices.some((d) => d.id === id))
                 .map((id) => ({ id, name: id, online: false })),
             ].map((d) => {
@@ -214,7 +248,7 @@ function BrewGroupEditor({
                   <input
                     type="checkbox"
                     checked={members.includes(d.id)}
-                    disabled={!!other || (members.length >= 16 && !members.includes(d.id))}
+                    disabled={(!!other || members.length >= 16) && !members.includes(d.id)}
                     onChange={(e) => {
                       const checked = e.currentTarget.checked
                       select((current) =>

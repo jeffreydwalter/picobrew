@@ -4,7 +4,7 @@ import { formatVolume } from '../lib/recipeDisplay'
 import { QuantityField } from './RecipeMeasures'
 import type { Recipe } from '../types'
 import { useHub } from '../context'
-import { Button, Field, IconButton, SectionHeading } from './ui'
+import { Button, Confirm, Field, IconButton, SectionHeading } from './ui'
 import { Plus, Trash2 } from 'lucide-react'
 import './recipe-plan.scss'
 
@@ -18,15 +18,21 @@ const minerals = [
   'ph',
 ] as const
 const celsius = (f: number) => (f - 32) / 1.8
+export type WaterCalculator = { absorption: string; loss: string }
+export const emptyWaterCalculator: WaterCalculator = { absorption: '', loss: '' }
+
 export function FermentationPlan({
   recipe,
   change,
+  calculator,
+  onCalculatorChange,
 }: {
   recipe: Recipe
   change: (v: Partial<Recipe>) => void
+  calculator: WaterCalculator
+  onCalculatorChange: (value: WaterCalculator) => void
 }) {
-  const [absorption, setAbsorption] = useState(''),
-    [loss, setLoss] = useState('')
+  const { absorption, loss } = calculator
   const grainKg = recipe.ingredients
     .filter((i) => i.kind === 'fermentable' && !goesInKeg(i.type))
     .reduce((n, i) => n + i.amount, 0)
@@ -72,10 +78,15 @@ export function FermentationPlan({
               min="0"
               step="any"
               value={absorption}
-              onChange={(e) => setAbsorption(e.target.value)}
+              onChange={(e) => onCalculatorChange({ ...calculator, absorption: e.target.value })}
             />
           </Field>
-          <QuantityField label="Equipment loss" unit="L" value={loss} change={setLoss} />
+          <QuantityField
+            label="Equipment loss"
+            unit="L"
+            value={loss}
+            change={(loss) => onCalculatorChange({ ...calculator, loss })}
+          />
           <Button variant="secondary" disabled={!ready || water.length > 1} onClick={applyWater}>
             {ready ? 'Use ' + formatVolume(estimate) + ' of water' : 'Use estimated starting water'}
           </Button>
@@ -143,9 +154,8 @@ export function ConditioningFields({
   const hasPitchStep = (recipe.steps ?? []).some(
     (s) => s.kind === 'cool' && s.name === 'Chill to pitching temperature'
   )
-  function preset(kind: string) {
-    if (!kind || (stages.length && !window.confirm('Replace the current fermentation stages?')))
-      return
+  const [pendingPreset, setPendingPreset] = useState('')
+  function applyPreset(kind: string) {
     change({
       fermentation:
         kind === 'ale'
@@ -182,12 +192,32 @@ export function ConditioningFields({
           </Button>
         )}
         <Field label="Apply fermentation preset" className="fermentation-preset">
-          <select value="" onChange={(e) => preset(e.target.value)}>
+          <select
+            value=""
+            onChange={(e) => {
+              const kind = e.target.value
+              if (!kind) return
+              if (stages.length) setPendingPreset(kind)
+              else applyPreset(kind)
+            }}
+          >
             <option value="">Choose a preset</option>
             <option value="ale">Ale fermentation</option>
             <option value="lager">Lager fermentation</option>
           </select>
         </Field>
+        {pendingPreset && (
+          <Confirm
+            title="Replace the fermentation stages?"
+            description={`The ${pendingPreset === 'ale' ? 'ale' : 'lager'} preset will replace all ${stages.length} current fermentation ${stages.length === 1 ? 'stage' : 'stages'} in this recipe.`}
+            label="Replace stages"
+            onClose={() => setPendingPreset('')}
+            onConfirm={() => {
+              applyPreset(pendingPreset)
+              setPendingPreset('')
+            }}
+          />
+        )}
         {stages.map((s, i) => (
           <div className="fermentation-stage" key={i}>
             <Field label={'Stage ' + (i + 1) + ' name'}>

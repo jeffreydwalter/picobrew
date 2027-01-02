@@ -280,11 +280,13 @@ for (const viewport of [
       machine.status!.ready = true
       machine.last_seen = new Date().toISOString()
       await page.reload()
-      await page.getByRole('button', { name: 'Manage machine' }).click()
+      await page.getByRole('button', { name: 'Actions', exact: true }).click()
+      await page.getByRole('menuitem', { name: 'Manage machine' }).click()
       await expect(page.getByRole('button', { name: 'Restart brewer' })).toBeDisabled()
       machine.status!.phase = 4
       await page.reload()
-      await page.getByRole('button', { name: 'Manage machine' }).click()
+      await page.getByRole('button', { name: 'Actions', exact: true }).click()
+      await page.getByRole('menuitem', { name: 'Manage machine' }).click()
       await page.getByRole('button', { name: 'Restart brewer' }).click()
       await page
         .getByRole('dialog', { name: 'Restart brewer?' })

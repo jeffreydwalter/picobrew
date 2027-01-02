@@ -91,6 +91,10 @@ func TestStockZCloudScalesKegWaterWithIngredients(t *testing.T) {
 	if !mash || !hop || !bytes.Equal(before, after) {
 		t.Fatal("incorrect stock routes or input was modified", string(review.Program))
 	}
+	r.BoilLiters = 12
+	if _, err := CompileStockZCloud(r, profile, 1); err == nil {
+		t.Fatal("published a sole 10 L starting charge for a 12 L pre-boil target")
+	}
 	r.Ingredients = r.Ingredients[:2]
 	r.BoilLiters = 8
 	if _, err := CompileStockZCloud(r, profile, 1); err == nil || !strings.Contains(err.Error(), "starting keg water") {
