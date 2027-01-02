@@ -70,6 +70,8 @@ Provider integrations have bounded context and response sizes, request timeouts,
 
 Authenticated `GET /ai/models` discovers models with a saved provider key. CSRF-protected `POST /ai/models` can test a supplied key without saving it, so initial setup does not require selecting a model before discovery. Both use a separate bounded provider request and return only IDs/display names. Anthropic cursor pages are collected before returning a complete catalog. The browser cancels obsolete lookups on provider/key changes; an older response cannot replace the new provider's list. Provider authentication failures return a provider error, not a Hub session-expiration response.
 
+A local or compatible server uses an address supplied by the signed-in owner. The Hub sends a saved key only to the address it was saved with, refuses redirects and link-local addresses, and never returns the server's error text. Its requests allow five minutes instead of 90 seconds.
+
 Recipe creation lives in the recipe workspace. Live advice is scoped to the
 machine's verified current brew, and historical analysis is scoped to the
 selected journal entry. Archived analysis remains available after its machine

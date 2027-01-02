@@ -480,6 +480,7 @@ export interface AISettings {
   auth_mode?: AIAuthMode
   model: string
   key_configured: boolean
+  base_url?: string
   enabled: boolean
   monitor_enabled?: boolean
 }

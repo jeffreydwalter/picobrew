@@ -539,3 +539,102 @@ describe('ChatGPT local callback completion', () => {
     view.unmount()
   })
 })
+
+describe('Local or compatible server', () => {
+  const localURL = 'http://192.168.1.20:11434/v1'
+  const noKeyHint =
+    'Leave this blank if your server has no key, or to keep one already saved for this address.'
+
+  it('connects and saves without an API key after a subscription', async () => {
+    let saved: unknown
+    fetchMock.mockImplementation(async (path, options) => {
+      if (String(path) === '/api/v1/ai/settings') {
+        if (options?.method !== 'PUT') return json({ ...initial, auth_mode: 'subscription' })
+        saved = JSON.parse(String(options.body))
+        return json({ ...initial, ...(saved as AISettings) })
+      }
+      if (String(path).includes('/ai/subscription'))
+        return json({ provider: 'openai', authenticated: false })
+      return json({ provider: 'local', models: [{ id: 'small:4b', name: 'small:4b' }] })
+    })
+    const user = userEvent.setup()
+    mount()
+    await user.selectOptions(await screen.findByLabelText('Provider'), 'local')
+    expect(screen.queryByLabelText('Connection method')).toBeNull()
+    expect(screen.queryByText(/billing/i)).toBeNull()
+    expect(modelCalls()).toHaveLength(0)
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Connect and load models' }).disabled
+    ).toBe(true)
+    await user.type(screen.getByLabelText('Server address'), localURL)
+    await user.click(screen.getByRole('button', { name: 'Connect and load models' }))
+    await screen.findByRole('option', { name: 'small:4b' })
+    expect(JSON.parse(String(modelCalls()[0]?.[1]?.body))).toEqual({
+      provider: 'local',
+      auth_mode: 'api_key',
+      base_url: localURL,
+    })
+    expect(screen.getByRole('button', { name: 'Refresh models' })).toBeTruthy()
+    await user.selectOptions(screen.getByLabelText('Model'), 'small:4b')
+    await user.click(screen.getByLabelText('Enable the brew assistant'))
+    await user.click(screen.getByRole('button', { name: 'Save assistant settings' }))
+    await waitFor(() =>
+      expect(saved).toEqual({
+        provider: 'local',
+        auth_mode: 'api_key',
+        model: 'small:4b',
+        enabled: true,
+        base_url: localURL,
+      })
+    )
+  })
+
+  it('clears models and the saved-key status when the address changes', async () => {
+    fetchMock.mockImplementation(async (path) =>
+      String(path) === '/api/v1/ai/settings'
+        ? json({
+            ...initial,
+            provider: 'local',
+            base_url: localURL,
+            model: 'small:4b',
+            key_configured: true,
+          })
+        : json({ provider: 'local', models: [{ id: 'large:30b', name: 'large:30b' }] })
+    )
+    const user = userEvent.setup()
+    mount()
+    await screen.findByRole('option', { name: 'large:30b' })
+    screen.getByText('A key is saved for this server. Leave this blank to keep it.')
+    const address = screen.getByLabelText('Server address')
+    await user.type(address, '2')
+    expect(screen.queryByRole('option', { name: 'large:30b' })).toBeNull()
+    screen.getByText(noKeyHint)
+    // Switching providers must not claim the new address has a key.
+    await user.selectOptions(screen.getByLabelText('Provider'), 'gemini')
+    await user.selectOptions(screen.getByLabelText('Provider'), 'local')
+    screen.getByText(noKeyHint)
+    await user.type(screen.getByLabelText('Server address'), '{Backspace}')
+    screen.getByText('A key is saved for this server. Leave this blank to keep it.')
+  })
+
+  it('explains an empty server and keeps manual entry after a failed connection', async () => {
+    let models = 0
+    fetchMock.mockImplementation(async (path) => {
+      if (String(path) === '/api/v1/ai/settings')
+        return json({ ...initial, provider: 'local', base_url: localURL })
+      models += 1
+      return models === 1
+        ? json({ provider: 'local', models: [] })
+        : json({ error: { code: 'ai_provider', message: 'The server is off' } }, 502)
+    })
+    const user = userEvent.setup()
+    mount()
+    await screen.findByText(/this server has no models/)
+    await user.click(screen.getByRole('button', { name: 'Refresh models' }))
+    await screen.findByText('The server is off')
+    screen.getByText(noKeyHint)
+    await user.click(screen.getByLabelText('Enter model ID manually'))
+    await user.type(screen.getByLabelText('Model'), 'typed:7b')
+    expect(screen.getByLabelText<HTMLInputElement>('Model').value).toBe('typed:7b')
+  })
+})

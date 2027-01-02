@@ -111,7 +111,9 @@ export function AIWorkbench({
   const enabled = Boolean(
     configuration?.enabled &&
     configuration.model?.trim() &&
-    (authMode === 'subscription' || (authMode === 'api_key' && configuration.key_configured))
+    (authMode === 'subscription' ||
+      configuration.provider === 'local' ||
+      (authMode === 'api_key' && configuration.key_configured))
   )
   const title =
     mode === 'recipe'
@@ -151,9 +153,9 @@ export function AIWorkbench({
           <div>
             <h3>Bring your own brewing companion.</h3>
             <p>
-              Choose OpenAI, Anthropic, or Google Gemini in Settings to connect the brew assistant.
-              Choose a model and save with the brew assistant enabled. Your Hub works fully without
-              it.
+              Choose OpenAI, Anthropic, Google Gemini, or your own model server in Settings to
+              connect the brew assistant. Choose a model and save with the brew assistant enabled.
+              Your Hub works fully without it.
             </p>
           </div>
           <Button variant="secondary" onClick={() => hub.navigate('/settings')}>

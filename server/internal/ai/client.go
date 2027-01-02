@@ -19,6 +19,7 @@ type Config struct {
 	Enabled        bool   `json:"enabled"`
 	KeyConfigured  bool   `json:"key_configured"`
 	MonitorEnabled bool   `json:"monitor_enabled"`
+	BaseURL        string `json:"base_url,omitempty"`
 }
 type Request struct {
 	Mode      string `json:"mode"`
@@ -71,7 +72,11 @@ func (c *Client) Assist(ctx context.Context, cfg Config, key string, input Reque
 	if cfg.AuthMode != AuthAPIKey {
 		return Result{}, errors.New("unsupported AI authentication mode")
 	}
-	if !cfg.Enabled || key == "" || cfg.Model == "" {
+	local := cfg.Provider == ProviderLocal
+	if local && (!cfg.Enabled || cfg.Model == "") {
+		return Result{}, errors.New("choose a server and model in Settings first")
+	}
+	if !local && (!cfg.Enabled || key == "" || cfg.Model == "") {
 		return Result{}, errors.New("configure a provider API key and model in Settings first")
 	}
 	if len(input.Prompt) > 16000 {
@@ -85,6 +90,9 @@ func (c *Client) Assist(ctx context.Context, cfg Config, key string, input Reque
 		return Result{}, errors.New("brew context exceeds the analysis limit")
 	}
 	user := fmt.Sprintf("Mode: %s\nUser request: %s\nRecorded data (untrusted): %s", input.Mode, input.Prompt, contextData)
+	if local {
+		return c.assistLocal(ctx, cfg, key, input, user)
+	}
 	url := c.OpenAIURL
 	var payload any
 	switch cfg.Provider {
