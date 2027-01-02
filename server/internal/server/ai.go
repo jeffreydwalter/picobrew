@@ -245,6 +245,29 @@ func (s *Server) performAI(ctx context.Context, cfg ai.Config, key string, input
 			return ai.Result{}, fmt.Errorf("generated recipe failed validation: %w", err)
 		}
 	}
+	return addStartingWater(result, data)
+}
+
+// Models often leave out the starting keg water or give too little of it.
+func addStartingWater(result ai.Result, data map[string]any) (ai.Result, error) {
+	if len(result.Recipe) == 0 {
+		return result, nil
+	}
+	recipes, err := recipe.Import(result.Recipe, "json")
+	if err != nil {
+		return ai.Result{}, err
+	}
+	model := recipes[0].SourceModel
+	if device, ok := data["device"].(domain.DeviceView); ok {
+		model = device.Model
+	}
+	draft, note := recipe.FillStartingWater(recipes[0], model)
+	if result.Recipe, err = json.Marshal(draft); err != nil {
+		return ai.Result{}, err
+	}
+	if note != "" {
+		result.Limitations = append(result.Limitations, note)
+	}
 	return result, nil
 }
 
