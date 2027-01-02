@@ -7,8 +7,15 @@ import { Button, ErrorBanner, Field, Loading } from './ui'
 
 const chatGPTCallback = 'http://127.0.0.1:1455/auth/callback'
 const pendingLoginStorageKey = 'picobrew:pending-chatgpt-login'
+const defaultLocalTimeoutSeconds = 120
 const authMode = (value?: AIAuthMode): AIAuthMode => value || 'api_key'
 type PendingRequest = { sequence: number; controller?: AbortController }
+
+// Match the Hub's default /v1 path and its treatment of trailing slashes.
+function localEndpoint(address = '') {
+  const base = address.trim().replace(/\/+$/, '')
+  return /^https?:\/\/[^/?#]+$/.test(base) ? base + '/v1' : base
+}
 
 // Remember only the selected connection while browser sign-in is in progress.
 // Credentials and callback/authorization URLs stay out of browser storage.
@@ -233,7 +240,10 @@ export function AISettingsForm() {
         }
       : { ...resource.data, auth_mode: authMode(resource.data.auth_mode) }
     savedKeys.current[resource.data.provider] = resource.data.key_configured
-    setForm(saved)
+    setForm({
+      ...saved,
+      local_timeout_seconds: saved.local_timeout_seconds || defaultLocalTimeoutSeconds,
+    })
     setKey('')
     setModels([])
     setModelsState('idle')
@@ -308,8 +318,13 @@ export function AISettingsForm() {
   }
 
   function changeAddress(value: string) {
+    if (localEndpoint(value) === localEndpoint(form.base_url)) {
+      setForm({ ...form, base_url: value })
+      return
+    }
     cancelModels()
-    setForm({ ...form, base_url: value })
+    setForm({ ...form, base_url: value, model: '' })
+    setKey('')
     setModels([])
     setModelsState('idle')
     setModelsError('')
@@ -339,7 +354,12 @@ export function AISettingsForm() {
           model: form.model.trim(),
           enabled: form.enabled,
           ...(mode === 'api_key' && key ? { api_key: key } : {}),
-          ...(form.provider === 'local' ? { base_url: (form.base_url || '').trim() } : {}),
+          ...(form.provider === 'local'
+            ? {
+                base_url: (form.base_url || '').trim(),
+                local_timeout_seconds: form.local_timeout_seconds ?? defaultLocalTimeoutSeconds,
+              }
+            : {}),
         },
       })
       setKey('')
@@ -362,7 +382,7 @@ export function AISettingsForm() {
   const keySaved = local
     ? resource.data?.provider === 'local' &&
       resource.data.key_configured &&
-      resource.data.base_url === form.base_url?.trim()
+      localEndpoint(resource.data.base_url) === localEndpoint(form.base_url)
     : form.key_configured
   const loadingModels = modelsState === 'loading'
   const currentNotListed = form.model && !models.some((model) => model.id === form.model)
@@ -660,6 +680,29 @@ export function AISettingsForm() {
         />
         Enter model ID manually
       </label>
+      {local && (
+        <Field
+          label="Answer timeout (seconds)"
+          hint="Allow 1 to 1,800 seconds for an answer. The default is 120 seconds. Loading the model list has a separate 20-second timeout."
+        >
+          <input
+            type="number"
+            min={1}
+            max={1800}
+            step={1}
+            value={form.local_timeout_seconds ?? ''}
+            placeholder={String(defaultLocalTimeoutSeconds)}
+            disabled={busy}
+            onChange={(event) =>
+              setForm({
+                ...form,
+                local_timeout_seconds:
+                  event.target.value === '' ? undefined : event.target.valueAsNumber,
+              })
+            }
+          />
+        </Field>
+      )}
       <p className="help-text">
         Enable AI monitoring separately when you start a brew or from that machine’s live controls.
         Observations stay with that session in the brew journal.{' '}

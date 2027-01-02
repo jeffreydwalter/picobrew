@@ -561,6 +561,12 @@ describe('Local or compatible server', () => {
     mount()
     await user.selectOptions(await screen.findByLabelText('Provider'), 'local')
     expect(screen.queryByLabelText('Connection method')).toBeNull()
+    const timeout = screen.getByRole<HTMLInputElement>('spinbutton', {
+      name: 'Answer timeout (seconds)',
+    })
+    expect(timeout.value).toBe('120')
+    await user.clear(timeout)
+    await user.type(timeout, '900')
     expect(screen.queryByText(/billing/i)).toBeNull()
     expect(modelCalls()).toHaveLength(0)
     expect(
@@ -585,6 +591,7 @@ describe('Local or compatible server', () => {
         model: 'small:4b',
         enabled: true,
         base_url: localURL,
+        local_timeout_seconds: 900,
       })
     )
   })
@@ -615,6 +622,95 @@ describe('Local or compatible server', () => {
     screen.getByText(noKeyHint)
     await user.type(screen.getByLabelText('Server address'), '{Backspace}')
     screen.getByText('A key is saved for this server. Leave this blank to keep it.')
+  })
+
+  it('keeps a pending key and model on the same endpoint and clears both for a different one', async () => {
+    const nextURL = 'http://192.168.1.30:11434/v1'
+    let saved: unknown
+    fetchMock.mockImplementation(async (path, options) => {
+      if (String(path) === '/api/v1/ai/settings') {
+        if (options?.method === 'PUT') {
+          saved = JSON.parse(String(options.body))
+          return json({ ...initial, ...(saved as AISettings) })
+        }
+        return json({ ...initial, provider: 'local', base_url: localURL, model: 'old-model' })
+      }
+      const { base_url } = JSON.parse(String(options?.body))
+      const id = base_url === nextURL ? 'new-model' : 'old-model'
+      return json({ provider: 'local', models: [{ id, name: id }] })
+    })
+    const user = userEvent.setup()
+    mount()
+    await screen.findByRole('button', { name: 'Refresh models' })
+    const address = screen.getByLabelText('Server address')
+    const key = screen.getByLabelText<HTMLInputElement>('API key (optional)')
+    const model = screen.getByLabelText<HTMLSelectElement>('Model')
+    await user.type(key, 'first-server-key')
+    await user.type(address, '/')
+    expect(key.value).toBe('first-server-key')
+    expect(model.value).toBe('old-model')
+
+    await user.clear(address)
+    await user.type(address, nextURL)
+    expect(key.value).toBe('')
+    expect(model.value).toBe('')
+    await user.click(screen.getByRole('button', { name: 'Connect and load models' }))
+    await screen.findByRole('option', { name: 'new-model' })
+    expect(JSON.parse(String(modelCalls().at(-1)?.[1]?.body))).toEqual({
+      provider: 'local',
+      auth_mode: 'api_key',
+      base_url: nextURL,
+    })
+    await user.selectOptions(model, 'new-model')
+    await user.click(screen.getByLabelText('Enable the brew assistant'))
+    await user.click(screen.getByRole('button', { name: 'Save assistant settings' }))
+    await waitFor(() =>
+      expect(saved).toEqual({
+        provider: 'local',
+        auth_mode: 'api_key',
+        base_url: nextURL,
+        model: 'new-model',
+        enabled: true,
+        local_timeout_seconds: 120,
+      })
+    )
+  })
+
+  it('accepts whole-second local timeouts from 1 through 1800 and omits the setting for hosted providers', async () => {
+    let saved: unknown
+    fetchMock.mockImplementation(async (path, options) => {
+      if (String(path) === '/api/v1/ai/settings') {
+        if (options?.method === 'PUT') {
+          saved = JSON.parse(String(options.body))
+          return json({ ...initial, ...(saved as AISettings) })
+        }
+        return json({ ...initial, provider: 'local', base_url: localURL, local_timeout_seconds: 0 })
+      }
+      return json({ provider: String(path).includes('gemini') ? 'gemini' : 'local', models: [] })
+    })
+    const user = userEvent.setup()
+    mount()
+    const timeout = await screen.findByRole<HTMLInputElement>('spinbutton', {
+      name: 'Answer timeout (seconds)',
+    })
+    expect(timeout.value).toBe('120')
+    for (const [value, valid] of [
+      ['0', false],
+      ['1', true],
+      ['1.5', false],
+      ['1800', true],
+      ['1801', false],
+    ] as const) {
+      await user.clear(timeout)
+      await user.type(timeout, value)
+      expect(timeout.checkValidity()).toBe(valid)
+    }
+    await user.selectOptions(screen.getByLabelText('Provider'), 'gemini')
+    expect(screen.queryByRole('spinbutton', { name: 'Answer timeout (seconds)' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Save assistant settings' }))
+    await waitFor(() =>
+      expect(saved).toEqual({ provider: 'gemini', auth_mode: 'api_key', model: '', enabled: false })
+    )
   })
 
   it('explains an empty server and keeps manual entry after a failed connection', async () => {

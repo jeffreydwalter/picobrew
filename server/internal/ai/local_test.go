@@ -3,11 +3,13 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -35,7 +37,7 @@ func TestLocalRequestsUseAnOptionalKey(t *testing.T) {
 			if key != "" {
 				want = "Bearer " + key
 			}
-			if r.Header.Get("Authorization") != want {
+			if r.Header.Get("Authorization") != want || (key == "" && len(r.Header.Values("Authorization")) != 0) {
 				t.Errorf("authorization = %q; want %q", r.Header.Get("Authorization"), want)
 			}
 			switch r.Method + " " + r.URL.Path {
@@ -78,8 +80,9 @@ func TestLocalModelListResponses(t *testing.T) {
 	}{
 		{`{"object":"list","data":null}`, "", 200},
 		{`{"object":"list","data":[]}`, "", 200},
-		{`<html>local-key</html>`, "did not return a model list", 200},
-		{`{"message":"hello"}`, "did not return a model list", 200},
+		{`<html>local-key</html>`, "invalid model list", 200},
+		{`{"message":"hello"}`, "invalid model list", 200},
+		{`{"object":"list"}`, "invalid model list", 200},
 		{`{"object":"list","data":[{"id":"bad\u0007id"}]}`, "invalid model identifier", 200},
 		{`{"error":"local-key is wrong"}`, "HTTP 401", 401},
 		{strings.Repeat(" ", 1<<20+1), "size limit", 200},
@@ -122,12 +125,18 @@ func TestLocalServerRefusesRedirectsAndLinkLocalAddresses(t *testing.T) {
 func TestLocalFailuresAreDistinct(t *testing.T) {
 	closed := httptest.NewServer(http.NotFoundHandler())
 	closed.Close()
-	if _, err := New().ListLocalModels(context.Background(), closed.URL, ""); err == nil || !strings.Contains(err.Error(), "could not reach this server") {
+	if _, err := New().ListLocalModels(context.Background(), closed.URL, ""); err == nil || !strings.Contains(err.Error(), "could not be reached") {
 		t.Errorf("unreachable error = %v", err)
 	}
-	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	}))
 	defer slow.Close()
-	if _, err := New().callLocal(context.Background(), http.MethodGet, slow.URL, "", nil, 20*time.Millisecond); err != errLocalTimeout {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	slowCfg := Config{Provider: ProviderLocal, Model: "small", Enabled: true, BaseURL: slow.URL}
+	if _, err := New().Assist(ctx, slowCfg, "", Request{Mode: "live"}, nil); err != errLocalTimeout {
 		t.Errorf("timeout error = %v", err)
 	}
 	short := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -221,4 +230,48 @@ func TestLocalRecipeFormatRequiresEveryField(t *testing.T) {
 		}
 	}
 	check(format)
+}
+
+// The test clock exercises net/http deadlines without waiting in real time.
+func TestAPIKeyAnswerDeadlines(t *testing.T) {
+	for _, tt := range []struct {
+		name, provider                        string
+		setSeconds, wantSeconds, replySeconds int
+	}{
+		{"local default accepts 99 second answer", ProviderLocal, 0, 120, 99},
+		{"local configured accepts longer answer", ProviderLocal, 240, 240, 150},
+		{"local configured stops a slow answer", ProviderLocal, 2, 2, 3},
+		{"cloud ignores local timeout", "openai", 240, 90, 99},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client, err := New().answerClient(Config{Provider: tt.provider, LocalTimeoutSeconds: tt.setSeconds})
+				if err != nil {
+					t.Fatal(err)
+				}
+				client.Transport = modelRoundTrip(func(r *http.Request) (*http.Response, error) {
+					deadline, bounded := r.Context().Deadline()
+					if !bounded || time.Until(deadline) != time.Duration(tt.wantSeconds)*time.Second {
+						t.Fatalf("deadline = %v, bounded = %v; expected %d seconds", time.Until(deadline), bounded, tt.wantSeconds)
+					}
+					select {
+					case <-time.After(time.Duration(tt.replySeconds) * time.Second):
+						return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+					case <-r.Context().Done():
+						return nil, r.Context().Err()
+					}
+				})
+				reply, err := client.Get("http://example.invalid/v1/chat/completions")
+				if tt.replySeconds > tt.wantSeconds {
+					if !errors.Is(err, context.DeadlineExceeded) {
+						t.Fatalf("expected deadline, got %v", err)
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				} else {
+					reply.Body.Close()
+				}
+			})
+		})
+	}
 }

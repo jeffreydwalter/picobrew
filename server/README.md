@@ -76,7 +76,7 @@ In **Settings → Brew assistant**, choose a provider and a **Connection method*
 
 After connecting, select a model, enable the assistant and save. ChatGPT subscription and API-key connections load their provider model catalog. Claude subscription offers the official `default`, `sonnet`, `opus` and `haiku` aliases; their availability depends on the signed-in plan, and this is not a live account-entitlement list. **Refresh models** reloads the selected connection. The Hub reads all model pages for Anthropic and Gemini. For Gemini it shows models that advertise content generation. Gemini uses your Google AI Studio project’s API quota and billing; a listing alone does not establish compatibility with the chat endpoint or inference permission. Manual model entry remains available.
 
-For a local server, use an address the Hub host can reach. In a container, `127.0.0.1` is the container itself. Ollama accepts connections only from its own computer unless you [change its host setting](https://docs.ollama.com/faq). Selected recipes and readings go to the address you enter, over HTTP or HTTPS. Changing the address removes the key saved for the old one. Answers can take up to five minutes. The Hub sends at most 120 readings from a brew. Set the model's [context length](https://docs.ollama.com/context-length) to at least 32,000 tokens; with less, a server can silently leave out part of the request.
+For a local server, use an address the Hub host can reach. In a container, `127.0.0.1` is the container itself. Ollama accepts connections only from its own computer unless you [change its host setting](https://docs.ollama.com/faq). Selected recipes and readings go to the address you enter, over HTTP or HTTPS. Changing the address removes the key saved for the old one. **Answer timeout (seconds)** defaults to 120 for local answers. Choose a whole number from 1 to 1800 for your model. Model discovery has a separate 20-second limit. The Hub sends at most 120 readings from a brew. Choose a [context length](https://docs.ollama.com/context-length) that can hold the recipe or readings and the model’s answer.
 
 Changing provider or connection method clears the previous catalog. Subscription calls never fall back to a saved API key. Subscription limits, model access and account settings still apply. **Disconnect ChatGPT** removes the Hub's saved ChatGPT registration and tokens; Claude sign-out is managed through its native app. Browser storage remembers only that ChatGPT setup is in progress, never authorization URLs, callback codes or credentials.
 
@@ -227,7 +227,7 @@ by that variable.
 | `internal/catalog` | Pinned offline recipes, native programs, original records, illustrations and source provenance |
 | `internal/store` | SQLite migrations, record versions, encrypted blobs, deduplicated telemetry |
 | `internal/webui` | Embedded compiled website, dependency notices and build manifest |
-| `internal/ai` | Bounded OpenAI, Anthropic, Gemini, and local server clients with no machine tools |
+| `internal/ai` | Bounded OpenAI and compatible Chat Completions, Anthropic and Gemini clients with no machine tools |
 | `internal/domain` | Shared server models |
 | `web` | React/TypeScript UI, SCSS, unit and browser tests |
 | `docs` | Architecture, operations, support coverage and verification record |

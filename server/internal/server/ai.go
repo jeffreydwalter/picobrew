@@ -60,9 +60,13 @@ func (s *Server) aiSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		local := in.Provider == ai.ProviderLocal
 		if !local {
-			// Keep the server address for switching back to it.
+			// Remember the local server settings when switching providers.
 			in.BaseURL = cfg.BaseURL
-		} else if in.BaseURL != "" || in.Enabled {
+			in.LocalTimeoutSeconds = cfg.LocalTimeoutSeconds
+		} else if in.LocalTimeoutSeconds < 0 || in.LocalTimeoutSeconds > ai.MaxLocalTimeoutSeconds {
+			s.fail(w, 400, "local_timeout_seconds", fmt.Sprintf("Enter a timeout from 1 to %d seconds, or 0 for the default", ai.MaxLocalTimeoutSeconds))
+			return
+		} else if in.BaseURL != "" || in.Enabled || in.APIKey != "" {
 			base, err := ai.LocalURL(in.BaseURL)
 			if err != nil {
 				s.fail(w, 400, "base_url", safeMessage(err.Error()))
@@ -75,6 +79,7 @@ func (s *Server) aiSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		in.KeyConfigured = false
+		serverChanged := local && in.BaseURL != cfg.BaseURL
 		if in.AuthMode == ai.AuthSubscription {
 			if in.APIKey != "" {
 				s.fail(w, 400, "auth_mode", "API keys cannot be supplied in subscription mode")
@@ -97,13 +102,7 @@ func (s *Server) aiSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			key := in.APIKey
-			if local && key == "" && in.BaseURL != cfg.BaseURL {
-				// A saved key belongs to the server it was entered for.
-				if err := s.db.DeleteSecret("ai:" + in.Provider); err != nil {
-					s.internal(w, err)
-					return
-				}
-			} else if key == "" {
+			if key == "" && !serverChanged {
 				var err error
 				key, err = s.readSecret("ai:" + in.Provider)
 				if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -118,11 +117,18 @@ func (s *Server) aiSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		cfg = in.Config
-		var encrypted []byte
-		if in.APIKey != "" {
-			encrypted = s.vault.seal("ai:"+in.Provider, in.APIKey)
+		secretID := "ai:" + in.Provider
+		var err error
+		if serverChanged && in.APIKey == "" {
+			_, err = s.db.PutClearingSecret("config", "ai", cfg, -1, secretID)
+		} else {
+			var encrypted []byte
+			if in.APIKey != "" {
+				encrypted = s.vault.seal(secretID, in.APIKey)
+			}
+			_, err = s.db.PutWithSecret("config", "ai", cfg, -1, secretID, encrypted)
 		}
-		if _, err := s.db.PutWithSecret("config", "ai", cfg, -1, "ai:"+in.Provider, encrypted); err != nil {
+		if err != nil {
 			s.internal(w, err)
 			return
 		}
@@ -279,7 +285,11 @@ func (s *Server) performAI(ctx context.Context, cfg ai.Config, key string, input
 	if len(result.Recipe) > 0 {
 		profiles, _ := data["available_profiles"].([]domain.Profile)
 		machine, _ := data["device"].(domain.DeviceView)
-		draft, err := validateGeneratedRecipe(result.Recipe, machine.Model, profiles)
+		var source *domain.Recipe
+		if cfg.Provider == ai.ProviderLocal {
+			source = localRecipeEditSource(input, data)
+		}
+		draft, err := validateGeneratedRecipe(result.Recipe, machine.Model, profiles, source)
 		if err != nil {
 			return ai.Result{}, fmt.Errorf("generated recipe failed validation: %w", err)
 		}
@@ -294,7 +304,7 @@ func (s *Server) performAI(ctx context.Context, cfg ai.Config, key string, input
 // Only return ingredient drafts that the same compiler used by Send can turn
 // into a supported brewing program. Device commands and native programs are
 // outside the recipe assistant's output format.
-func validateGeneratedRecipe(raw json.RawMessage, target string, profiles []domain.Profile) (domain.Recipe, error) {
+func validateGeneratedRecipe(raw json.RawMessage, target string, profiles []domain.Profile, source *domain.Recipe) (domain.Recipe, error) {
 	if value := strings.TrimSpace(string(raw)); value == "" || value[0] != '{' {
 		return domain.Recipe{}, errors.New("expected one recipe object")
 	}
@@ -321,10 +331,15 @@ func validateGeneratedRecipe(raw json.RawMessage, target string, profiles []doma
 			step.Kind, boiled = "boil", true
 		}
 	}
+	if source != nil {
+		restoreLocalRecipeFields(&draft, *source)
+	}
 	if !grist || !boiled || (!yeast && strings.TrimSpace(recipe.SourceYeast(draft)) == "") {
 		return domain.Recipe{}, errors.New("include fermentables, a named yeast and a timed, heated boil")
 	}
-	if target == "" {
+	// Catalog origins such as "z/zymatic" are provenance labels. Honor a
+	// selected device, or validate the derivative against an available brewer.
+	if target == "" && (source == nil || source.Provenance == nil) {
 		target = draft.SourceModel
 	}
 	if len(profiles) == 0 {

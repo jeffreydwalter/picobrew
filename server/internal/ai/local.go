@@ -1,29 +1,23 @@
 package ai
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"regexp"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
-	"unicode"
 )
 
-// ProviderLocal is a server the owner chooses, such as Ollama or LM Studio,
-// that accepts OpenAI-style chat requests. Its key is optional.
+// ProviderLocal selects an owner-supplied OpenAI-compatible endpoint. Its key is optional.
 const ProviderLocal = "local"
 
 const (
-	localTimeout = 5 * time.Minute
+	DefaultLocalTimeoutSeconds = 120
+	MaxLocalTimeoutSeconds     = 1800
 	// Reasoning models count their hidden reasoning against this limit.
 	localMaxTokens = 16384
 )
@@ -61,13 +55,7 @@ var localRecipeFormat = json.RawMessage(`{"type": "json_schema", "json_schema": 
 				"name": {"type": "string"}, "kind": {"enum": ["mash", "boil"]}, "target_c": {"type": "number"}, "minutes": {"type": "integer", "minimum": 1, "maximum": 599}}}},
 			"tags": {"type": "array", "items": {"type": "string"}}, "notes": {"type": "string"}}}}}}}`)
 
-var errLocalTimeout = errors.New("the local model took too long to answer; try again, or choose a smaller model in Settings")
-
-type localStatusError int
-
-func (status localStatusError) Error() string {
-	return fmt.Sprintf("your server returned HTTP %d; check its address, API key, model and context length", int(status))
-}
+var errLocalTimeout = errors.New("the local model took too long to answer; increase the answer timeout in Settings or choose a smaller model")
 
 // LocalURL checks a server address and returns its API root without a trailing
 // slash. An address without a path gets the usual /v1.
@@ -106,121 +94,6 @@ var localTransport = &http.Transport{
 	DialContext:         (&net.Dialer{Timeout: 10 * time.Second, Control: localDial}).DialContext,
 	TLSHandshakeTimeout: 10 * time.Second,
 	IdleConnTimeout:     90 * time.Second,
-}
-
-func (c *Client) callLocal(ctx context.Context, method, endpoint, key string, body []byte, timeout time.Duration) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	r, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, errors.New("the request to your server could not be created")
-	}
-	r.Header.Set("Accept", "application/json")
-	if body != nil {
-		r.Header.Set("Content-Type", "application/json")
-	}
-	if key != "" {
-		r.Header.Set("Authorization", "Bearer "+key)
-	}
-	client := http.Client{Transport: localTransport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	failed := func(fallback string) error {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return errLocalTimeout
-		}
-		return errors.New(fallback)
-	}
-	resp, err := client.Do(r)
-	if err != nil {
-		return nil, failed("the Hub could not reach this server; check the address, that the server is running, and that it accepts connections from other computers")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, localStatusError(resp.StatusCode)
-	}
-	p, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
-	if err != nil {
-		return nil, failed("the response from your server was incomplete")
-	}
-	if len(p) > 1<<20 {
-		return nil, errors.New("the response from your server exceeded the size limit")
-	}
-	return p, nil
-}
-
-// ListLocalModels reads the models installed on an owner's server. It does not
-// save the address or key, or run a model.
-func (c *Client) ListLocalModels(ctx context.Context, address, key string) ([]Model, error) {
-	base, err := LocalURL(address)
-	if err != nil {
-		return nil, err
-	}
-	p, err := c.callLocal(ctx, http.MethodGet, base+"/models", key, nil, modelListTimeout)
-	if errors.Is(err, errLocalTimeout) {
-		return nil, errors.New("loading models from your server timed out; try again")
-	}
-	if err != nil {
-		return nil, err
-	}
-	// Ollama returns null when no model is installed.
-	var page struct {
-		Object string        `json:"object"`
-		Data   []listedModel `json:"data"`
-	}
-	if json.Unmarshal(p, &page) != nil || (page.Object == "" && page.Data == nil) {
-		return nil, errors.New("your server did not return a model list; check that its address ends in /v1")
-	}
-	// Some servers use file names, which can contain spaces.
-	models := make([]Model, 0, len(page.Data))
-	seen := map[string]bool{}
-	for _, item := range page.Data {
-		if item.ID == "" || len(item.ID) > 512 || strings.ContainsFunc(item.ID, unicode.IsControl) {
-			return nil, errors.New("your server returned an invalid model identifier")
-		}
-		if !seen[item.ID] {
-			models = append(models, Model{ID: item.ID, Name: item.ID})
-			seen[item.ID] = true
-		}
-	}
-	sort.Slice(models, func(i, j int) bool { return strings.ToLower(models[i].ID) < strings.ToLower(models[j].ID) })
-	return models, nil
-}
-
-func (c *Client) assistLocal(ctx context.Context, cfg Config, key string, input Request, user string) (Result, error) {
-	base, err := LocalURL(cfg.BaseURL)
-	if err != nil {
-		return Result{}, err
-	}
-	system := systemPrompt
-	// Local servers don't all accept max_completion_tokens.
-	payload := map[string]any{"model": cfg.Model, "max_tokens": localMaxTokens}
-	if input.Mode == "recipe" {
-		system += localRecipeHelp
-		payload["response_format"] = localRecipeFormat
-	}
-	payload["messages"] = []map[string]string{{"role": "system", "content": system}, {"role": "user", "content": user}}
-	body, _ := json.Marshal(payload)
-	p, err := c.callLocal(ctx, http.MethodPost, base+"/chat/completions", key, body, localTimeout)
-	if input.Mode == "recipe" && errors.Is(err, localStatusError(http.StatusBadRequest)) {
-		return Result{}, errors.New("your server refused the recipe request; recipe drafts need JSON schema output and a context length of at least 32,000 tokens")
-	}
-	if err != nil {
-		return Result{}, err
-	}
-	var wire struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-			FinishReason string `json:"finish_reason"`
-		} `json:"choices"`
-	}
-	if json.Unmarshal(p, &wire) != nil || len(wire.Choices) == 0 {
-		return Result{}, errors.New("your server returned an invalid response")
-	}
-	if wire.Choices[0].FinishReason == "length" {
-		return Result{}, errors.New("the local model ran out of room before it finished; try again, or use another model")
-	}
-	return parseResult(localAnswer(wire.Choices[0].Message.Content, input.Mode), input.Mode, "Uses your local or compatible model server.")
 }
 
 // Some servers leave the model's reasoning in the answer, and some leave only

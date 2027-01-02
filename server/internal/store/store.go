@@ -187,6 +187,18 @@ func putRecord(writer recordWriter, kind, id string, payload []byte, expectedVer
 // Nil ciphertext leaves the existing secret untouched. An optimistic conflict,
 // secret write failure or failed commit rolls back both changes.
 func (s *Store) PutWithSecret(kind, id string, value any, expectedVersion int64, secretID string, ciphertext []byte) (int64, error) {
+	return s.putWithSecret(kind, id, value, expectedVersion, secretID, ciphertext, false)
+}
+
+// PutClearingSecret commits the record and removes the named credential in the same transaction.
+func (s *Store) PutClearingSecret(kind, id string, value any, expectedVersion int64, secretID string) (int64, error) {
+	if strings.TrimSpace(secretID) == "" {
+		return 0, errors.New("store: secret id is required")
+	}
+	return s.putWithSecret(kind, id, value, expectedVersion, secretID, nil, true)
+}
+
+func (s *Store) putWithSecret(kind, id string, value any, expectedVersion int64, secretID string, ciphertext []byte, clear bool) (int64, error) {
 	payload, err := recordPayload(kind, id, value, expectedVersion)
 	if err != nil {
 		return 0, err
@@ -208,7 +220,11 @@ func (s *Store) PutWithSecret(kind, id string, value any, expectedVersion int64,
 			return 0, err
 		}
 	}
-	if ciphertext != nil {
+	if clear {
+		if _, err := tx.Exec("DELETE FROM secrets WHERE id=?", secretID); err != nil {
+			return 0, err
+		}
+	} else if ciphertext != nil {
 		if _, err := tx.Exec("INSERT INTO secrets(id,ciphertext) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET ciphertext=excluded.ciphertext", secretID, ciphertext); err != nil {
 			return 0, err
 		}

@@ -137,7 +137,7 @@ func TestGeneratedBoilLabeledAsMashIsCorrected(t *testing.T) {
 		{`{"name":"Mash","kind":"mash","target_c":66,"minutes":60},{"name":"Mash out","kind":"mash","target_c":76,"minutes":10}`, false},
 	} {
 		raw := `{"name":"Stout","batch_liters":9.4635,"efficiency":50,"source_yeast":"Irish Ale","ingredients":[{"name":"Pale malt","kind":"fermentable","amount":2,"unit":"kg"},{"name":"Fuggles","kind":"hop","use":"boil","minutes":60,"amount":20,"unit":"g"}],"steps":[` + test.steps + `]}`
-		draft, err := validateGeneratedRecipe(json.RawMessage(raw), "", nil)
+		draft, err := validateGeneratedRecipe(json.RawMessage(raw), "", nil, nil)
 		if (err == nil) != test.want {
 			t.Fatalf("%s: %v", test.steps, err)
 		}

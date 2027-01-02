@@ -2,6 +2,12 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { test, expect } from '@playwright/test'
 
+// The fixture shares loopback with the test-owned Hub and changes its saved local endpoint.
+test.skip(
+  Boolean(process.env.HUB_TEST_URL),
+  'Local model setup requires the disposable Hub started by this suite.'
+)
+
 for (const viewport of [
   { name: 'desktop', width: 1280, height: 900 },
   { name: 'mobile', width: 390, height: 844 },
@@ -60,6 +66,9 @@ for (const viewport of [
       await page.setViewportSize(viewport)
       await page.goto('/#/settings')
       await page.getByLabel('Provider', { exact: true }).selectOption('local')
+      const timeout = page.getByLabel('Answer timeout (seconds)')
+      await expect(timeout).toHaveValue('120')
+      await timeout.fill('155')
       await page.getByLabel('Server address').fill(address)
       await page.getByRole('button', { name: 'Connect and load models' }).click()
       await page.getByLabel('Model', { exact: true }).selectOption('small:4b')
@@ -76,6 +85,7 @@ for (const viewport of [
       await page.reload()
       await expect(page.getByLabel('Server address')).toHaveValue(`${address}/v1`)
       await expect(page.getByLabel('Model', { exact: true })).toHaveValue('small:4b')
+      await expect(timeout).toHaveValue('155')
 
       // The draft leaves out fields that the editor reads.
       await page.goto('/#/recipes/create-with-ai')
@@ -87,6 +97,7 @@ for (const viewport of [
       await expect(page.locator('main')).not.toContainText('NaN')
       expect(keys.every((key) => key === undefined)).toBe(true)
     } finally {
+      await request.put('/api/v1/ai/settings', { headers, data: { provider: 'local' } })
       await request.put('/api/v1/ai/settings', { headers, data: { provider: 'openai' } })
       server.close()
     }

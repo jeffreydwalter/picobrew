@@ -358,6 +358,7 @@ func buildSchemas() schemaMap {
 	aiConfig["provider"] = schemaMap{"type": "string", "enum": []string{"openai", "anthropic", "gemini", "local"}}
 	aiConfig["api_key"] = schemaMap{"type": "string", "maxLength": 1024, "writeOnly": true, "description": "Provider API key. Leave blank to preserve the stored key for this provider. Optional for provider local."}
 	aiConfig["base_url"] = schemaMap{"type": "string", "maxLength": 512, "description": "Address of a local or compatible server, for provider local. Changing it removes the key saved for the old address."}
+	aiConfig["local_timeout_seconds"] = schemaMap{"type": "integer", "minimum": 0, "maximum": ai.MaxLocalTimeoutSeconds, "default": ai.DefaultLocalTimeoutSeconds, "description": "Local answer timeout in seconds. Omit or use zero for the two-minute default. Model discovery has its own 20-second limit."}
 	aiConfig["auth_mode"] = schemaMap{"type": "string", "enum": []string{"api_key", "subscription"}, "default": "api_key", "description": "Explicit billing mode. Subscription failures never fall back to an API key."}
 	aiConfig["model"] = schemaMap{"type": "string", "maxLength": 512, "description": "Provider model ID. Model discovery is available before choosing a model or enabling AI."}
 	r.values["AISettingsInput"] = schemaObject(aiConfig, "provider")

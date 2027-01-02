@@ -481,6 +481,7 @@ export interface AISettings {
   model: string
   key_configured: boolean
   base_url?: string
+  local_timeout_seconds?: number
   enabled: boolean
   monitor_enabled?: boolean
 }

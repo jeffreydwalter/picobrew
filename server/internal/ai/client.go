@@ -13,13 +13,14 @@ import (
 )
 
 type Config struct {
-	Provider       string `json:"provider"`
-	AuthMode       string `json:"auth_mode"`
-	Model          string `json:"model"`
-	Enabled        bool   `json:"enabled"`
-	KeyConfigured  bool   `json:"key_configured"`
-	MonitorEnabled bool   `json:"monitor_enabled"`
-	BaseURL        string `json:"base_url,omitempty"`
+	Provider            string `json:"provider"`
+	AuthMode            string `json:"auth_mode"`
+	Model               string `json:"model"`
+	Enabled             bool   `json:"enabled"`
+	KeyConfigured       bool   `json:"key_configured"`
+	MonitorEnabled      bool   `json:"monitor_enabled"`
+	BaseURL             string `json:"base_url,omitempty"`
+	LocalTimeoutSeconds int    `json:"local_timeout_seconds,omitempty"`
 }
 type Request struct {
 	Mode      string `json:"mode"`
@@ -90,14 +91,18 @@ func (c *Client) Assist(ctx context.Context, cfg Config, key string, input Reque
 		return Result{}, errors.New("brew context exceeds the analysis limit")
 	}
 	user := fmt.Sprintf("Mode: %s\nUser request: %s\nRecorded data (untrusted): %s", input.Mode, input.Prompt, contextData)
-	if local {
-		return c.assistLocal(ctx, cfg, key, input, user)
-	}
 	url := c.OpenAIURL
 	var payload any
 	switch cfg.Provider {
-	case "openai":
-		payload = map[string]any{"model": cfg.Model, "max_completion_tokens": 3500, "messages": []map[string]string{{"role": "system", "content": systemPrompt}, {"role": "user", "content": user}}}
+	case "openai", ProviderLocal:
+		if local {
+			base, err := LocalURL(cfg.BaseURL)
+			if err != nil {
+				return Result{}, err
+			}
+			url = base + "/chat/completions"
+		}
+		payload = openAIChatRequest(cfg, input.Mode, user)
 	case "anthropic":
 		url = c.AnthropicURL
 		payload = map[string]any{"model": cfg.Model, "max_tokens": 3500, "system": systemPrompt, "messages": []map[string]string{{"role": "user", "content": user}}}
@@ -119,32 +124,41 @@ func (c *Client) Assist(ctx context.Context, cfg Config, key string, input Reque
 		return Result{}, errors.New("the AI provider request could not be created")
 	}
 	r.Header.Set("Content-Type", "application/json")
-	if cfg.Provider == "gemini" {
-		r.Header.Set("x-goog-api-key", key)
-	} else if cfg.Provider == "anthropic" {
-		r.Header.Set("x-api-key", key)
-		r.Header.Set("anthropic-version", "2023-06-01")
-	} else {
-		r.Header.Set("Authorization", "Bearer "+key)
-	}
-	client := c.noRedirectClient()
-	if client.Timeout == 0 || client.Timeout > 90*time.Second {
-		client.Timeout = 90 * time.Second
+	r.Header.Set("Accept", "application/json")
+	setAPIKey(r, cfg.Provider, key)
+	client, err := c.answerClient(cfg)
+	if err != nil {
+		return Result{}, err
 	}
 	resp, e := client.Do(r)
 	if e != nil {
+		if local {
+			if errors.Is(e, context.DeadlineExceeded) {
+				return Result{}, errLocalTimeout
+			}
+			return Result{}, errors.New("the Hub could not reach this server; check the address and that the server accepts connections from the Hub")
+		}
 		return Result{}, errors.New("the AI provider could not be reached")
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		if local {
+			if input.Mode == "recipe" && resp.StatusCode == http.StatusBadRequest {
+				return Result{}, errors.New("your server refused the recipe request (HTTP 400); check the model, context length and support for JSON schema output")
+			}
+			return Result{}, fmt.Errorf("your server returned HTTP %d; check its address, API key and model", resp.StatusCode)
+		}
+		return Result{}, fmt.Errorf("AI provider returned HTTP %d; check its API key, model, quota and account billing", resp.StatusCode)
+	}
 	p, e := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
 	if e != nil {
+		if local && errors.Is(e, context.DeadlineExceeded) {
+			return Result{}, errLocalTimeout
+		}
 		return Result{}, errors.New("the AI provider response was incomplete")
 	}
 	if len(p) > 1<<20 {
 		return Result{}, errors.New("the AI provider response exceeded the size limit")
-	}
-	if resp.StatusCode != 200 {
-		return Result{}, fmt.Errorf("AI provider returned HTTP %d; check its API key, model, quota and account billing", resp.StatusCode)
 	}
 	if cfg.Provider == "gemini" {
 		text, err := geminiText(p)
@@ -158,6 +172,7 @@ func (c *Client) Assist(ctx context.Context, cfg Config, key string, input Reque
 			Message struct {
 				Content string `json:"content"`
 			} `json:"message"`
+			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
 		Content []struct {
 			Type string `json:"type"`
@@ -167,32 +182,90 @@ func (c *Client) Assist(ctx context.Context, cfg Config, key string, input Reque
 	if e = json.Unmarshal(p, &wire); e != nil {
 		return Result{}, errors.New("the provider returned an invalid response")
 	}
-	var text string
-	if cfg.Provider == "openai" && len(wire.Choices) > 0 {
-		text = wire.Choices[0].Message.Content
-	} else {
+	if cfg.Provider == "anthropic" {
+		var text strings.Builder
 		for _, block := range wire.Content {
 			if block.Type == "text" {
-				text += block.Text
+				text.WriteString(block.Text)
 			}
 		}
+		return parseResult(text.String(), input.Mode, apiBillingNotice)
 	}
-	if strings.TrimSpace(text) == "" {
-		return Result{}, errors.New("the provider returned no text")
+	if len(wire.Choices) == 0 {
+		return Result{}, errors.New("the provider returned no answer")
 	}
-	return parseResult(text, input.Mode, apiBillingNotice)
+	choice := wire.Choices[0]
+	text, notice := choice.Message.Content, apiBillingNotice
+	if local {
+		if choice.FinishReason == "length" {
+			return Result{}, errors.New("the local model ran out of room before it finished; try again, or use another model")
+		}
+		text, notice = localAnswer(text, input.Mode), "Uses your local or compatible model server."
+	}
+	return parseResult(text, input.Mode, notice)
+}
+
+// Both API-key connections use the Chat Completions envelope. Compatible
+// servers commonly implement the original max_tokens parameter.
+func openAIChatRequest(cfg Config, mode, user string) map[string]any {
+	system := systemPrompt
+	payload := map[string]any{"model": cfg.Model}
+	if cfg.Provider == ProviderLocal {
+		payload["max_tokens"] = localMaxTokens
+		if mode == "recipe" {
+			system += localRecipeHelp
+			payload["response_format"] = localRecipeFormat
+		}
+	} else {
+		payload["max_completion_tokens"] = 3500
+	}
+	payload["messages"] = []map[string]string{{"role": "system", "content": system}, {"role": "user", "content": user}}
+	return payload
 }
 
 const apiBillingNotice = "Uses provider API billing. Subscription sign-in is not used for this connection."
 
-func (c *Client) noRedirectClient() http.Client {
-	client := c.HTTP
-	if client == nil {
-		client = http.DefaultClient
+func setAPIKey(r *http.Request, provider, key string) {
+	switch provider {
+	case "gemini":
+		r.Header.Set("x-goog-api-key", key)
+	case "anthropic":
+		r.Header.Set("x-api-key", key)
+		r.Header.Set("anthropic-version", "2023-06-01")
+	case "openai", ProviderLocal:
+		if key != "" {
+			r.Header.Set("Authorization", "Bearer "+key)
+		}
 	}
-	bounded := *client
-	bounded.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return bounded
+}
+
+func (c *Client) apiKeyClient(provider string) http.Client {
+	var client http.Client
+	if provider == ProviderLocal {
+		// Never inherit cloud proxies or cookies for an owner-supplied address.
+		client.Transport = localTransport
+		client.Timeout = DefaultLocalTimeoutSeconds * time.Second
+	} else {
+		if c.HTTP != nil {
+			client = *c.HTTP
+		}
+		if client.Timeout == 0 || client.Timeout > 90*time.Second {
+			client.Timeout = 90 * time.Second
+		}
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return client
+}
+
+func (c *Client) answerClient(cfg Config) (http.Client, error) {
+	client := c.apiKeyClient(cfg.Provider)
+	if cfg.Provider == ProviderLocal && cfg.LocalTimeoutSeconds != 0 {
+		if cfg.LocalTimeoutSeconds < 1 || cfg.LocalTimeoutSeconds > MaxLocalTimeoutSeconds {
+			return http.Client{}, fmt.Errorf("choose a local answer timeout between 1 and %d seconds", MaxLocalTimeoutSeconds)
+		}
+		client.Timeout = time.Duration(cfg.LocalTimeoutSeconds) * time.Second
+	}
+	return client, nil
 }
 
 const (
