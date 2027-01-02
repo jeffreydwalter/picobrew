@@ -46,6 +46,35 @@ func TestLongProgramMakerFiles(t *testing.T) {
 	}
 }
 
+func TestStockZStepLimitMessage(t *testing.T) {
+	hold, drain, location := 600, 0, 1
+	active := domain.ZProgramStep{Name: "Mash", Type: 1, Time: &hold, Location: &location, Temp: json.RawMessage("65"), Drain: &drain}
+	pause := domain.ZProgramStep{Name: "Pause", Type: 2}
+	for _, test := range []struct {
+		active, pauses int
+		fits           bool
+	}{{8, 0, true}, {8, 1, true}, {6, 6, true}, {9, 0, false}, {8, 2, false}} {
+		program := domain.ZProgram{Name: "Limit", IsBeer: true}
+		for range test.active {
+			program.Steps = append(program.Steps, active)
+		}
+		for range test.pauses {
+			program.Steps = append(program.Steps, pause)
+		}
+		_, err := encodeStockZProgram(domain.MachineRecipe{ZProgram: &program})
+		if test.fits {
+			if err != nil {
+				t.Errorf("%d active steps and %d pauses: %v", test.active, test.pauses, err)
+			}
+			continue
+		}
+		want := fmt.Sprintf("active steps: %d of at most 8, plus pauses: %d", test.active, test.pauses)
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "remove or combine steps") {
+			t.Errorf("%d active steps and %d pauses: %v", test.active, test.pauses, err)
+		}
+	}
+}
+
 func TestProgramMakerExchangeAndTargetLimits(t *testing.T) {
 	const data = `{"Name":"Test","IsMetric":true,"IsBeer":false,"UsePicoPakMode":true,"Steps":[{"Name":"Adjunct 4","StepType":1,"Location":6,"Temp":64.21,"Time":5401,"Drain":37},{"Name":"Operator","StepType":2},{"Name":"Unheated","StepType":1,"Location":1,"Temp":null,"Time":0,"Drain":0}]}`
 	items, err := Import([]byte(data), "json")
