@@ -1,3 +1,4 @@
+import { ActionsMenu } from '../components/ActionsMenu'
 import { OriginalRecipeLink } from '../components/OriginalRecipe'
 import { MachineVersions } from '../components/MachineVersions'
 import { ArchivedIngredients } from '../components/ArchivedIngredients'
@@ -366,6 +367,12 @@ function CatalogEntry({ id }: { id: string }) {
     (warning) => warning !== review?.evidence && warning !== review?.blocker
   )
   const program = entry.native_program || entry.recipe?.native_program
+  const copyAction = {
+    label: busy ? 'Copying…' : entry.brew_ready ? 'Copy ingredient recipe' : 'Copy to my library',
+    disabled: busy || !entry.can_copy,
+    onSelect: () => void copy(),
+    icon: <Copy size={16} />,
+  }
   return (
     <>
       <PageTitle
@@ -377,25 +384,19 @@ function CatalogEntry({ id }: { id: string }) {
           'An original community archive record. Your editable library copy keeps its source attribution.'
         }
         actions={
-          <>
-            <Button
-              disabled={busy || !entry.can_copy}
-              variant={entry.brew_ready ? 'secondary' : 'primary'}
-              onClick={() => void copy()}
-            >
-              <Copy size={16} />
-              {busy
-                ? 'Copying…'
-                : entry.brew_ready
-                  ? 'Copy ingredient recipe'
-                  : 'Copy to my library'}
+          entry.brew_ready ? (
+            <ActionsMenu
+              items={[
+                copyAction,
+                { label: 'Save Zymatic program', disabled: busy, onSelect: () => void copy(true) },
+              ]}
+            />
+          ) : (
+            <Button disabled={copyAction.disabled} onClick={copyAction.onSelect}>
+              {copyAction.icon}
+              {copyAction.label}
             </Button>
-            {entry.brew_ready && (
-              <Button disabled={busy} onClick={() => void copy(true)}>
-                Save Zymatic program
-              </Button>
-            )}
-          </>
+          )
         }
       />
       <ErrorBanner message={error || resource.error} />

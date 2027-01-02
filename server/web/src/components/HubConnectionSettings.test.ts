@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { HubContext, type HubState } from '../context'
 import { setCSRF } from '../lib/api'
+import { readDrafts } from '../lib/authoringDrafts'
 import type { Device, Telemetry } from '../types'
 import { HubConnectionSettings } from './HubConnectionSettings'
 
@@ -29,7 +30,12 @@ function json(value: unknown, status = 200) {
 
 function show(overrides: Partial<Device> = {}) {
   const brewer = { ...device, ...overrides }
-  const hub = { devices: [brewer], refresh: vi.fn(async () => {}), notify } as unknown as HubState
+  const hub = {
+    session: { authenticated: true, demo: false },
+    devices: [brewer],
+    refresh: vi.fn(async () => {}),
+    notify,
+  } as unknown as HubState
   const element = (next: Device) =>
     createElement(
       HubContext.Provider,
@@ -48,14 +54,18 @@ function writes() {
   return fetchMock.mock.calls.filter(([, options]) => options?.method === 'PUT')
 }
 async function ready() {
-  await waitFor(() =>
-    expect(
-      (screen.getByRole('button', { name: 'Save connection' }) as HTMLButtonElement).disabled
-    ).toBe(false)
+  await waitFor(
+    () =>
+      expect(
+        (screen.getByRole('button', { name: 'Save connection' }) as HTMLButtonElement).disabled
+      ).toBe(false),
+    { timeout: 4000 }
   )
 }
 
 beforeEach(() => {
+  localStorage.clear()
+  sessionStorage.clear()
   connection = { enabled: true, host: 'hub.local', port: 8080, state: 'configured' }
   notify.mockReset()
   fetchMock.mockReset()
@@ -73,6 +83,86 @@ afterEach(() => {
 })
 
 describe('saved live-reading connection', () => {
+  it('recovers edits only for this receiver, then clears them on explicit save', async () => {
+    const target = { scope: 'receiver-settings', record: device.id }
+    const view = show()
+    await ready()
+    const user = userEvent.setup()
+    fireEvent.change(screen.getByLabelText('Receiver host'), { target: { value: 'brew.local' } })
+    fireEvent.change(screen.getByLabelText('Receiver port'), { target: { value: '9001' } })
+    await user.click(screen.getByLabelText('Send live readings'))
+    view.unmount()
+    const other = show({ id: 'other-pico' })
+    await ready()
+    expect((screen.getByLabelText('Receiver host') as HTMLInputElement).value).toBe('hub.local')
+    other.unmount()
+    show()
+    await ready()
+    expect((screen.getByLabelText('Receiver host') as HTMLInputElement).value).toBe('brew.local')
+    expect((screen.getByLabelText('Receiver port') as HTMLInputElement).value).toBe('9001')
+    expect((screen.getByLabelText('Send live readings') as HTMLInputElement).checked).toBe(false)
+    expect(writes()).toHaveLength(0)
+    await user.click(screen.getByRole('button', { name: 'Save connection' }))
+    await waitFor(() => expect(writes()).toHaveLength(1))
+    expect(readDrafts(localStorage, target)).toEqual([])
+  })
+
+  it('omits URL credentials, query and fragment from browser storage', async () => {
+    const unsafe = 'https://user:private-password@relay.local/?token=query-secret#fragment-secret'
+    connection = { ...connection, host: unsafe }
+    show({ telemetry: { ...connection, state: 'configured' } })
+    await ready()
+    fireEvent.change(screen.getByLabelText('Receiver port'), { target: { value: '9900' } })
+    fireEvent.change(screen.getByLabelText('Receiver host'), {
+      target: {
+        value: 'private-user:edited-password@other.local/?key=edited-query#edited-fragment',
+      },
+    })
+    await screen.findByRole('button', { name: /discard draft/i })
+    const target = { scope: 'receiver-settings', record: device.id }
+    const drafts = readDrafts(localStorage, target)
+    expect(drafts).toHaveLength(1)
+    expect(drafts[0].value).toEqual({ host: '', port: 9900, enabled: true })
+    expect(JSON.stringify(drafts)).not.toMatch(
+      /private-password|query-secret|fragment-secret|edited-/
+    )
+    expect(
+      screen.getByText(/Enter a hostname or IPv4 address to include it in the draft/)
+    ).toBeTruthy()
+    expect(writes()).toHaveLength(0)
+  })
+
+  it('waits for the saved receiver before applying a draft from an older configuration', async () => {
+    const user = userEvent.setup()
+    const view = show()
+    await ready()
+    fireEvent.change(screen.getByLabelText('Receiver host'), { target: { value: 'draft.local' } })
+    view.unmount()
+    connection = { ...connection, host: 'someone-else.local' }
+    show()
+    await ready()
+    expect((screen.getByLabelText('Receiver host') as HTMLInputElement).value).toBe(
+      'someone-else.local'
+    )
+    await user.click(await screen.findByRole('button', { name: /restore draft/i }))
+    expect((screen.getByLabelText('Receiver host') as HTMLInputElement).value).toBe('draft.local')
+    expect(writes()).toHaveLength(0)
+  })
+
+  it('leaves no old edit to recover after the operator types the saved value back', async () => {
+    const view = show()
+    await ready()
+    const input = screen.getByLabelText('Receiver host')
+    fireEvent.change(input, { target: { value: 'changed.local' } })
+    fireEvent.change(input, { target: { value: 'hub.local' } })
+    view.unmount()
+    show()
+    await ready()
+    expect((screen.getByLabelText('Receiver host') as HTMLInputElement).value).toBe('hub.local')
+    expect(screen.queryByRole('button', { name: /discard draft/i })).toBeNull()
+    expect(writes()).toHaveLength(0)
+  })
+
   it('lets a PicoFerm select this Hub again without resubmitting the old address', async () => {
     const user = userEvent.setup()
     connection = { enabled: false, host: 'old.example', port: 8181, state: 'disabled' }
@@ -161,7 +251,7 @@ describe('saved live-reading connection', () => {
     await ready()
     expect((screen.getByLabelText('Receiver host') as HTMLInputElement).value).toBe('my-edit.local')
     expect((screen.getByLabelText('Send live readings') as HTMLInputElement).checked).toBe(false)
-    expect(screen.getByRole('status').textContent).toBe('Unsaved changes.')
+    expect(await screen.findByRole('button', { name: /discard draft/i })).toBeTruthy()
   })
 
   it('updates untouched fields from fleet events and ignores an older loading response', async () => {
@@ -212,7 +302,7 @@ describe('saved live-reading connection', () => {
     })
     expect((screen.getByLabelText('Receiver host') as HTMLInputElement).value).toBe('unsaved.local')
     expect((screen.getByLabelText('Send live readings') as HTMLInputElement).checked).toBe(false)
-    expect(screen.getByRole('status').textContent).toBe('Unsaved changes.')
+    expect(await screen.findByRole('button', { name: /discard draft/i })).toBeTruthy()
     expect(writes()).toHaveLength(1)
   })
 

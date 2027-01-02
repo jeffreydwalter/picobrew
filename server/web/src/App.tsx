@@ -3,6 +3,7 @@ import {
   LayoutDashboard,
   BookOpen,
   History,
+  Beer,
   Settings2,
   Code2,
   Wheat,
@@ -17,7 +18,10 @@ import {
   ChevronDown,
 } from 'lucide-react'
 import { deviceState } from './lib/utils'
-import { api, errorMessage, setCSRF } from './lib/api'
+import { api, commandID, errorMessage, setCSRF } from './lib/api'
+import { clearOwnerAuthoringDrafts } from './lib/authoringDrafts'
+import { readPreference, writePreference } from './lib/browserPreference'
+import { isNative } from './lib/programs'
 import type { Session, Device, Recipe, Brew, Profile, Unit } from './types'
 import { HubContext } from './context'
 import { Button, Field, ErrorBanner, Loading, IconButton } from './components/ui'
@@ -27,6 +31,9 @@ const Machine = lazy(() => import('./pages/Machine'))
 const Recipes = lazy(() => import('./pages/Recipes'))
 const Catalog = lazy(() => import('./pages/Catalog'))
 const HistoryPage = lazy(() => import('./pages/History'))
+const Taps = lazy(() => import('./pages/Taps'))
+const BoardDesigner = lazy(() => import('./pages/BoardDesigner'))
+const TapBoard = lazy(() => import('./pages/TapBoard'))
 const Settings = lazy(() => import('./pages/Settings'))
 const Assistant = lazy(() => import('./pages/Assistant'))
 const Explorer = lazy(() => import('./pages/Explorer'))
@@ -34,6 +41,7 @@ const navigation = [
   { path: '/overview', label: 'Brewery', icon: LayoutDashboard },
   { path: '/recipes', label: 'Recipes', icon: BookOpen },
   { path: '/history', label: 'Brew journal', icon: History },
+  { path: '/taps', label: 'Taps', icon: Beer },
   { path: '/settings', label: 'Settings', icon: Settings2 },
   { path: '/api', label: 'API explorer', icon: Code2 },
 ]
@@ -105,9 +113,17 @@ export default function App() {
   const [profiles, setProfiles] = useState<Profile[]>([])
   const [loading, setLoading] = useState(true)
   const [connected, setConnected] = useState(false)
-  const [draft, setDraft] = useState<Recipe | null>(null)
+  const pendingDraft = useRef<{ id: string; recipe: Recipe } | null>(null)
+  const sessionChannel = useRef<BroadcastChannel | null>(null)
+  const sessionRequest = useRef(0)
+  const [ownerEpoch, setOwnerEpoch] = useState(0)
+  function setDraft(recipe: Recipe | null) {
+    pendingDraft.current = recipe ? { id: commandID(), recipe } : null
+  }
+  const draftID = new URLSearchParams(route.split('?')[1]).get('draft')
+  const draft = draftID && pendingDraft.current?.id === draftID ? pendingDraft.current.recipe : null
   const [unit, setUnitState] = useState<Unit>(() =>
-    localStorage.getItem('hub-temperature-unit') === 'C' ? 'C' : 'F'
+    readPreference('hub-temperature-unit') === 'C' ? 'C' : 'F'
   )
   const [toasts, setToasts] = useState<{ id: number; message: string; kind: string }[]>([])
   const notify = useCallback((message: string, kind: 'success' | 'error' = 'success') => {
@@ -115,9 +131,26 @@ export default function App() {
     setToasts((items) => [...items, { id, message, kind }])
     setTimeout(() => setToasts((items) => items.filter((item) => item.id !== id)), 6000)
   }, [])
+  const signedOutOwner = useCallback((demo: boolean) => {
+    pendingDraft.current = null
+    clearOwnerAuthoringDrafts(demo)
+    setSession((current) =>
+      current && current.demo === demo
+        ? { ...current, authenticated: false, csrf_token: '' }
+        : current
+    )
+    // Demo sessions remain authenticated after logout, but must start a fresh editor.
+    setOwnerEpoch((previous) => previous + 1)
+  }, [])
   const loadSession = useCallback(async () => {
+    const request = ++sessionRequest.current
     try {
       const value = await api<Session>('/auth/session')
+      if (request !== sessionRequest.current) return
+      if (!value.authenticated) {
+        pendingDraft.current = null
+        clearOwnerAuthoringDrafts(value.demo)
+      }
       setSession(value)
       setCSRF(value.csrf_token)
       setAuthError('')
@@ -165,17 +198,37 @@ export default function App() {
     const listener = () => {
       void loadSession()
     }
+    const resumed = (event: PageTransitionEvent) => {
+      if (event.persisted) void loadSession()
+    }
+    const signedOut = (event: MessageEvent) => {
+      if (event.data?.type !== 'signed-out' || typeof event.data.demo !== 'boolean') return
+      signedOutOwner(event.data.demo)
+      void loadSession()
+    }
+    try {
+      sessionChannel.current = new BroadcastChannel('picobrew:owner-session')
+      sessionChannel.current.addEventListener('message', signedOut)
+    } catch {
+      // Authenticated requests still recheck the session when channels are unavailable.
+    }
+    window.addEventListener('pageshow', resumed)
     window.addEventListener('hub:unauthorized', listener)
-    return () => window.removeEventListener('hub:unauthorized', listener)
-  }, [loadSession])
+    return () => {
+      sessionChannel.current?.close()
+      sessionChannel.current = null
+      window.removeEventListener('pageshow', resumed)
+      window.removeEventListener('hub:unauthorized', listener)
+    }
+  }, [loadSession, signedOutOwner])
   useEffect(() => {
-    const listener = () => {
+    const changeRoute = () => {
       setRoute(location.hash.slice(1) || '/overview')
       setMobile(false)
       window.scrollTo(0, 0)
     }
-    window.addEventListener('hashchange', listener)
-    return () => window.removeEventListener('hashchange', listener)
+    window.addEventListener('hashchange', changeRoute)
+    return () => window.removeEventListener('hashchange', changeRoute)
   }, [])
   useEffect(() => {
     if (route === '/settings/new-device') {
@@ -193,8 +246,10 @@ export default function App() {
       setRoute(destination)
     }
   }, [route])
+  const onBoard = route.split('?')[0] === '/board'
   useEffect(() => {
-    if (!session?.authenticated) return
+    // The guest board loads its own list and has no use for machine readings.
+    if (!session?.authenticated || onBoard) return
     // A permanent event stream per tab exhausts the HTTP/1 connection pool on LAN hubs.
     const controller = new AbortController()
     let pending = false
@@ -226,15 +281,34 @@ export default function App() {
       clearInterval(interval)
       document.removeEventListener('visibilitychange', pollVisible)
     }
-  }, [session?.authenticated, refresh, refreshFleet])
+  }, [session?.authenticated, onBoard, refresh, refreshFleet])
   function navigate(path: string) {
+    const pending = pendingDraft.current
+    if (pending && path === '/recipes/new') {
+      const recipe = pending.recipe
+      const mode = recipe.native_program?.z_program
+        ? 'z-draft'
+        : isNative(recipe)
+          ? 'native'
+          : 'batch'
+      const params = new URLSearchParams({ mode, draft: pending.id })
+      if (recipe.source_model) params.set('model', recipe.source_model)
+      path += '?' + params.toString()
+    }
     location.hash = path
     if (path === route) setMobile(false)
   }
   function setUnit(value: Unit) {
     setUnitState(value)
-    localStorage.setItem('hub-temperature-unit', value)
+    writePreference('hub-temperature-unit', value)
   }
+  // Guests read the board without an owner session.
+  if (onBoard)
+    return (
+      <Suspense fallback={<Loading label="Loading the tap list…" />}>
+        <TapBoard />
+      </Suspense>
+    )
   if (!session)
     return (
       <div className="boot-screen">
@@ -254,6 +328,7 @@ export default function App() {
   const selected = navigation.find((item) => item.path === `/${navigationSection}`) || navigation[0]
   return (
     <HubContext.Provider
+      key={ownerEpoch}
       value={{
         session,
         devices,
@@ -371,6 +446,8 @@ export default function App() {
                 onClick={async () => {
                   try {
                     await api('/auth/logout', { method: 'POST' })
+                    signedOutOwner(session.demo)
+                    sessionChannel.current?.postMessage({ type: 'signed-out', demo: session.demo })
                     await loadSession()
                   } catch (error) {
                     notify(errorMessage(error), 'error')
@@ -402,7 +479,11 @@ export default function App() {
                 parts[1] === 'create-with-ai' ? (
                   <Assistant key={route} />
                 ) : (
-                  <Recipes key={parts[1] || 'list'} id={parts[1]} />
+                  <Recipes
+                    key={parts[1] === 'new' ? route : parts[1] || 'list'}
+                    id={parts[1]}
+                    route={route}
+                  />
                 )
               ) : section === 'catalog' ? (
                 <Catalog key={parts[1] || 'list'} id={parts[1]} />
@@ -412,6 +493,12 @@ export default function App() {
                   id={parts[1]}
                   analyze={new URLSearchParams(route.split('?')[1] || '').get('analysis') === '1'}
                 />
+              ) : section === 'taps' ? (
+                parts[1] === 'design' ? (
+                  <BoardDesigner />
+                ) : (
+                  <Taps />
+                )
               ) : section === 'settings' ? (
                 <Settings />
               ) : section === 'assistant' ? (

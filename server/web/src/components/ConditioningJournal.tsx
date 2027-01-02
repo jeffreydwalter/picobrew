@@ -4,6 +4,31 @@ import { api, errorMessage } from '../lib/api'
 import { dateLabel, temperature } from '../lib/utils'
 import type { BrewDetail, Conditioning } from '../types'
 import { Button, Field, SectionHeading, ErrorBanner } from './ui'
+import { useAuthoringDraft } from './AuthoringDraft'
+
+// Each journal action submits its own field, even if the operator leaves while it saves.
+function useConditioningInput(brewId: string, field: 'plan' | 'stage' | 'time', revision: number) {
+  const [value, setValue] = useState('')
+  const draft = useAuthoringDraft({
+    scope: 'conditioning-' + field,
+    record: brewId,
+    revision,
+    value,
+    dirty: value !== '',
+    restore: setValue,
+    discard: () => setValue(''),
+    validate: (input) => typeof input === 'string',
+  })
+  return {
+    value,
+    setValue,
+    notice: draft.notice,
+    clear: () => {
+      draft.clear()
+      setValue('')
+    },
+  }
+}
 
 export function ConditioningJournal({
   brew,
@@ -24,9 +49,16 @@ export function ConditioningJournal({
       r.carbonation?.volumes ||
       r.carbonation?.temperature_c !== undefined
   )
-  const [recipeId, choose] = useState('')
-  const [name, setName] = useState('')
-  const [when, setWhen] = useState('')
+  // Stages are append-only, and each start and finish is recorded once. A change
+  // to one kind of entry leaves unrelated drafts on their original baseline.
+  const timestamps = stages.reduce(
+    (count, stage) => count + Number(!!stage.started_at) + Number(!!stage.completed_at),
+    0
+  )
+  const planInput = useConditioningInput(brew.id, 'plan', stages.length)
+  const stageInput = useConditioningInput(brew.id, 'stage', stages.length)
+  const timeInput = useConditioningInput(brew.id, 'time', timestamps)
+  const selectedRecipe = choices.find((recipe) => recipe.id === planInput.value)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   async function record(action: string, fields: Record<string, unknown> = {}) {
@@ -41,15 +73,16 @@ export function ConditioningJournal({
             revision: plan?.revision ?? 0,
             action,
             ...fields,
-            ...(when && (action === 'start' || action === 'finish')
-              ? { at: new Date(when).toISOString() }
+            ...(timeInput.value && (action === 'start' || action === 'finish')
+              ? { at: new Date(timeInput.value).toISOString() }
               : {}),
           },
         }
       )
       update(result)
-      setName('')
-      setWhen('')
+      if (action === 'add') stageInput.clear()
+      if (action === 'start' || action === 'finish') timeInput.clear()
+      if (result.stages?.length) planInput.clear()
     } catch (e) {
       setError(errorMessage(e))
       reload()
@@ -71,7 +104,11 @@ export function ConditioningJournal({
       {!stages.length && choices.length > 0 && (
         <div className="form-grid">
           <Field label="Use a recipe plan">
-            <select value={recipeId} onChange={(e) => choose(e.target.value)}>
+            <select
+              disabled={busy}
+              value={planInput.value}
+              onChange={(e) => planInput.setValue(e.target.value)}
+            >
               <option value="">Choose a recipe</option>
               {choices.map((r) => (
                 <option key={r.id} value={r.id}>
@@ -82,16 +119,17 @@ export function ConditioningJournal({
           </Field>
           <Button
             variant="secondary"
-            disabled={busy || !recipeId}
+            disabled={busy || !selectedRecipe}
             onClick={() =>
               void record('use_recipe', {
-                recipe_id: recipeId,
-                recipe_revision: choices.find((r) => r.id === recipeId)?.revision,
+                recipe_id: planInput.value,
+                recipe_revision: selectedRecipe?.revision,
               })
             }
           >
             Use plan
           </Button>
+          {planInput.notice}
         </div>
       )}
       {!!stages.length && (
@@ -142,8 +180,14 @@ export function ConditioningJournal({
             </table>
           </div>
           <Field label="Recorded at" hint="Leave blank to record the current time.">
-            <input type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} />
+            <input
+              type="datetime-local"
+              disabled={busy}
+              value={timeInput.value}
+              onChange={(e) => timeInput.setValue(e.target.value)}
+            />
           </Field>
+          {timeInput.notice}
         </>
       )}
       <div className="form-grid">
@@ -151,18 +195,20 @@ export function ConditioningJournal({
           <input
             placeholder="e.g. Dry hop"
             maxLength={512}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
+            disabled={busy}
+            value={stageInput.value}
+            onChange={(e) => stageInput.setValue(e.target.value)}
           />
         </Field>
         <Button
           variant="secondary"
-          disabled={busy || !name.trim()}
-          onClick={() => void record('add', { name })}
+          disabled={busy || !stageInput.value.trim()}
+          onClick={() => void record('add', { name: stageInput.value })}
         >
           Add stage to brew
         </Button>
       </div>
+      {stageInput.notice}
     </section>
   )
 }

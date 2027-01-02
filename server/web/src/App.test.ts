@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import App from './App'
+import { readDrafts, writeDraft } from './lib/authoringDrafts'
 
 vi.mock('./pages/Fleet', () => ({ default: () => createElement('h1', null, 'Fleet view') }))
 vi.mock('./pages/Recipes', () => ({
@@ -112,4 +113,34 @@ describe('recipe workspace navigation', () => {
       }
     }
   )
+})
+
+it('clears only the signed-out owner partition after the server accepts logout', async () => {
+  const target = { scope: 'ingredient-recipe', record: '/recipes/new', demo: false }
+  const demoTarget = { ...target, demo: true }
+  const edit = { id: 'writer', revision: '0', updatedAt: 1, value: 'My draft' }
+  writeDraft(localStorage, target, edit)
+  writeDraft(sessionStorage, target, edit)
+  writeDraft(localStorage, demoTarget, edit)
+  let active = true
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (path) => {
+      if (String(path).endsWith('/auth/logout')) {
+        active = false
+        return new Response(null, { status: 204 })
+      }
+      const response = String(path).endsWith('/auth/session')
+        ? { authenticated: active, csrf_token: 'test', demo: false }
+        : []
+      return Response.json(response)
+    })
+  )
+  history.replaceState(null, '', '/#/recipes')
+  render(createElement(App))
+  fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }))
+  await waitFor(() => expect(readDrafts(localStorage, target)).toEqual([]))
+  expect(readDrafts(sessionStorage, target)).toEqual([])
+  expect(readDrafts(localStorage, demoTarget)).toEqual([edit])
+  localStorage.clear()
 })

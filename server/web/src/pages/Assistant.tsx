@@ -1,9 +1,12 @@
 import { AssistantRecipeSearch, type RecipeReference } from '../components/AssistantRecipeSearch'
 import { useState } from 'react'
+import { useAuthoringDraft } from '../components/AuthoringDraft'
 import { Sparkles, ArrowRight, ArrowUpRight, Loader2, Lightbulb } from 'lucide-react'
+import { isAIEnabled } from '../lib/ai'
 import { useHub, useResource } from '../context'
 import { api, errorMessage } from '../lib/api'
 import { dateLabel } from '../lib/utils'
+import { containsCredentialMaterial } from '../lib/draftPrivacy'
 import type { AIAdvice, AISettings, AIResult } from '../types'
 import { Badge, Button, ErrorBanner, Field, PageTitle, SectionHeading } from '../components/ui'
 const prompts: Record<string, string[]> = {
@@ -23,9 +26,33 @@ const prompts: Record<string, string[]> = {
     'What should I note about phase transitions and heating behavior?',
   ],
 }
+type QuestionDraft = { prompt: string; picked?: RecipeReference | null }
+
+function isQuestion(value: unknown): boolean {
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    !('prompt' in value) ||
+    typeof value.prompt !== 'string' ||
+    containsCredentialMaterial(value)
+  )
+    return false
+  const picked = 'picked' in value ? value.picked : undefined
+  return (
+    picked == null ||
+    (typeof picked === 'object' &&
+      'source' in picked &&
+      (picked.source === 'library' || picked.source === 'catalog') &&
+      'id' in picked &&
+      typeof picked.id === 'string' &&
+      'name' in picked &&
+      typeof picked.name === 'string')
+  )
+}
+
 export default function Assistant() {
   const recipeID = new URLSearchParams(location.hash.split('?')[1] || '').get('recipe') || ''
-  return <AIWorkbench mode="recipe" recipeID={recipeID} />
+  return <AIWorkbench key={recipeID} mode="recipe" recipeID={recipeID} />
 }
 
 export function AIWorkbench({
@@ -57,6 +84,38 @@ export function AIWorkbench({
         ? { source: 'library' as const, id: initial.id, name: initial.name }
         : null
       : picked
+  const record = JSON.stringify(
+    mode === 'recipe' ? [mode, initial?.id || ''] : [mode, deviceID, brewID]
+  )
+  const credential = containsCredentialMaterial([record, prompt, picked])
+  const questionDraft = useAuthoringDraft<QuestionDraft>({
+    scope: 'assistant-question',
+    record,
+    revision: 1,
+    enabled: !credential && (mode === 'recipe' ? !hub.loading : !!brewID),
+    value: credential ? { prompt: '' } : { prompt, picked },
+    dirty:
+      !credential &&
+      (prompt !== '' ||
+        (picked !== undefined && (picked?.id !== initial?.id || picked?.source === 'catalog'))),
+    validate: isQuestion,
+    restore: (question) => {
+      setPrompt(question.prompt)
+      const reference = question.picked
+      setPicked(
+        reference ? { source: reference.source, id: reference.id, name: reference.name } : reference
+      )
+    },
+    discard: () => {
+      setPrompt('')
+      setPicked(undefined)
+    },
+  })
+  function editQuestion(text: string, reference = picked) {
+    if (!credential && containsCredentialMaterial([text, reference])) questionDraft.clear()
+    setPrompt(text)
+    setPicked(reference)
+  }
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<AIResult | null>(null)
   const [error, setError] = useState('')
@@ -99,6 +158,7 @@ export function AIWorkbench({
           },
         })
       )
+      questionDraft.clear()
       advice.reload()
     } catch (error) {
       setError(errorMessage(error))
@@ -106,13 +166,7 @@ export function AIWorkbench({
       setBusy(false)
     }
   }
-  const configuration = settings.data
-  const authMode = configuration?.auth_mode || 'api_key'
-  const enabled = Boolean(
-    configuration?.enabled &&
-    configuration.model?.trim() &&
-    (authMode === 'subscription' || (authMode === 'api_key' && configuration.key_configured))
-  )
+  const enabled = isAIEnabled(settings.data)
   const title =
     mode === 'recipe'
       ? 'Create a recipe with AI.'
@@ -151,9 +205,9 @@ export function AIWorkbench({
           <div>
             <h3>Bring your own brewing companion.</h3>
             <p>
-              Choose OpenAI, Anthropic, or Google Gemini in Settings to connect the brew assistant.
-              Choose a model and save with the brew assistant enabled. Your Hub works fully without
-              it.
+              Choose OpenAI, Anthropic, Google Gemini, or your own model server in Settings to
+              connect the brew assistant. Choose a model and save with the brew assistant enabled.
+              Your Hub works fully without it.
             </p>
           </div>
           <Button variant="secondary" onClick={() => hub.navigate('/settings')}>
@@ -169,13 +223,17 @@ export function AIWorkbench({
               title={mode === 'recipe' ? 'Shape your recipe' : 'Ask about this session'}
             />
             {mode === 'recipe' && (
-              <AssistantRecipeSearch recipes={hub.recipes} selected={selected} choose={setPicked} />
+              <AssistantRecipeSearch
+                recipes={hub.recipes}
+                selected={selected}
+                choose={(reference) => editQuestion(prompt, reference)}
+              />
             )}
             <Field label="What would you like to explore?">
               <textarea
                 rows={6}
                 value={prompt}
-                onChange={(event) => setPrompt(event.target.value)}
+                onChange={(event) => editQuestion(event.target.value)}
                 placeholder={
                   mode === 'recipe'
                     ? 'Describe the style, batch size, ingredients or character you have in mind…'
@@ -185,6 +243,13 @@ export function AIWorkbench({
                 }
               />
             </Field>
+            {credential ? (
+              <p className="help-text">
+                This question looks like it contains credentials. Draft recovery is paused.
+              </p>
+            ) : (
+              questionDraft.notice
+            )}
             <ErrorBanner message={error || settings.error} />
             <div className="assistant-compose-footer">
               <div className="assistant-compose-context">
@@ -308,7 +373,7 @@ export function AIWorkbench({
             <h3>A useful place to start.</h3>
             <div className="prompt-suggestions">
               {prompts[mode].map((suggestion) => (
-                <button key={suggestion} onClick={() => setPrompt(suggestion)}>
+                <button key={suggestion} onClick={() => editQuestion(suggestion)}>
                   {suggestion}
                   <ArrowUpRight size={14} />
                 </button>

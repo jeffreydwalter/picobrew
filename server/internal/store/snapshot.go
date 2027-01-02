@@ -34,6 +34,10 @@ func (s *Store) ReadSnapshot(ctx context.Context, visit func(*Snapshot) error) e
 	return tx.Commit()
 }
 
+func (s *Snapshot) Get(kind, id string, dst any) (int64, error) {
+	return getRecord(s.ctx, s.tx, kind, id, dst)
+}
+
 func (s *Snapshot) List(kind string) ([]json.RawMessage, error) {
 	rows, err := s.tx.QueryContext(s.ctx, "SELECT payload FROM records WHERE kind=? ORDER BY id", kind)
 	if err != nil {

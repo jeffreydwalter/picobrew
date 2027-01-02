@@ -5,7 +5,7 @@ A stock Zymatic fetches its recipes from an HTTP server. The Hub can serve this 
 ## Send a recipe
 
 1. Read the machine serial in **About Zymatic**. Connect the stock brewer to your LAN. Configure the brewer's LAN DNS to resolve `picobrew.com` to the Hub or a local reverse proxy. Older clients may also use `www.picobrew.com`. The brewer connects to TCP port **80**. For a Hub listening on 8080, forward the uppercase `/API/` routes from LAN port 80 to the Hub. Keep the owner interface on its usual address. This protocol uses plain HTTP and machine/account identifiers on the local network. Keep the stock routes off the public internet.
-2. Save a recipe from the wizard using the **Zymatic** profile, or copy an original Zymatic program from the community catalog. For a saved ingredient recipe choose **Send**. For a native program or library selection use the recipe transfer action.
+2. Save a recipe from the wizard using the **Zymatic** profile, or copy an original Zymatic program from the community catalog. Open a saved ingredient recipe or native program and choose **Actions → Send**. For a selection in the library, choose **Send selected**.
 3. Choose **Stock Zymatic · sync menu**, enter the serial, and preview. For older unmapped steps or ingredient recipes designed for another model, choose a keg, mash, or hop path for each step. The preview shows the actual transmitted names, whole-degree Fahrenheit targets, hold and drain times. A program compiled for another machine stays in its original format.
 4. Choose **Publish to brewer menu**. Select the **PicoBrew Hub** account on the brewer and open or refresh its recipe list. Published maintenance programs appear in the brewer’s cleaning list. Select a program on the machine to begin.
 
@@ -30,7 +30,7 @@ Use this procedure with a stock 1.1.14 Zymatic and a Hub reachable on its LAN. R
 1. Configure DNS and LAN port 80 as described above. Publish one distinct, previously reviewed program for the correct serial. Record the recipe name, revision and steps shown in the Hub preview.
 2. On the brewer, select the **PicoBrew Hub** account and refresh its recipes. Confirm that the expected name appears on the actual LCD. Record the display observation and the Hub's menu-request time separately.
 3. Prepare the machine for that program according to its owner manual and loading instructions. Select and start it at the physical dial. In **Brew journal**, verify that the session appears for this brewer and that reported temperatures and step changes agree with observations at the machine.
-4. When the operator ends the session normally, verify that the journal records **Ended** and retains its final reports after reloading. Download the CSV and check the observed times and sensor fields against the journal. Record any missing report or mismatch and the network interface used. If both Wi-Fi and Ethernet must be qualified, repeat the check on the other interface.
+4. When the operator ends the session normally, verify that the journal records **Ended** and retains its final reports after reloading. Choose **Actions → Export → CSV** and check the observed times and sensor fields against the journal. Record any missing report or mismatch and the network interface used. If both Wi-Fi and Ethernet must be qualified, repeat the check on the other interface.
 
 ## Compatibility beyond Zymatic
 

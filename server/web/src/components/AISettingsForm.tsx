@@ -3,12 +3,68 @@ import { RefreshCw } from 'lucide-react'
 import { useHub, useResource } from '../context'
 import { api, APIError, errorMessage } from '../lib/api'
 import type { AIAuthMode, AIModel, AIModels, AISettings, AISubscription } from '../types'
+import { useAuthoringDraft } from './AuthoringDraft'
+import { EditableChoiceField } from './EditableChoiceField'
 import { Button, ErrorBanner, Field, Loading } from './ui'
 
 const chatGPTCallback = 'http://127.0.0.1:1455/auth/callback'
 const pendingLoginStorageKey = 'picobrew:pending-chatgpt-login'
+const defaultLocalTimeoutSeconds = 120
 const authMode = (value?: AIAuthMode): AIAuthMode => value || 'api_key'
 type PendingRequest = { sequence: number; controller?: AbortController }
+
+// Match the Hub's default /v1 path and its treatment of trailing slashes.
+function localEndpoint(address = '') {
+  const base = address.trim().replace(/\/+$/, '')
+  return /^https?:\/\/[^/?#]+$/.test(base) ? base + '/v1' : base
+}
+
+// A pasted URL can contain credentials or sign-in parameters. Store only a
+// complete server URL that the Hub accepts, without browser account details.
+function draftAddress(address = ''): string | null {
+  const text = address.trim()
+  if (!text) return ''
+  if (text.length > 512 || /[?#\\]/.test(text) || !/^https?:\/\//i.test(text)) return null
+  try {
+    const url = new URL(text)
+    return url.username || url.password || !url.hostname ? null : text
+  } catch {
+    return null
+  }
+}
+
+// Only these operator-editable preferences belong in a browser draft.
+function draftFields(settings: AISettings, needsAddress = false) {
+  const address = needsAddress ? null : draftAddress(settings.base_url)
+  return {
+    provider: settings.provider,
+    auth_mode: authMode(settings.auth_mode),
+    model: settings.model,
+    enabled: settings.enabled,
+    ...(address !== '' && { base_url: address }),
+    ...(settings.local_timeout_seconds !== defaultLocalTimeoutSeconds && {
+      local_timeout_seconds: settings.local_timeout_seconds ?? null,
+    }),
+  }
+}
+type ProviderDraft = ReturnType<typeof draftFields> & { manualModel: boolean }
+
+function isProviderDraft(value: unknown): value is ProviderDraft {
+  if (!value || typeof value !== 'object') return false
+  const draft = value as Partial<ProviderDraft>
+  return (
+    ['openai', 'anthropic', 'gemini', 'local'].includes(draft.provider || '') &&
+    (draft.auth_mode === 'api_key' ||
+      (draft.auth_mode === 'subscription' &&
+        (draft.provider === 'openai' || draft.provider === 'anthropic'))) &&
+    typeof draft.model === 'string' &&
+    typeof draft.enabled === 'boolean' &&
+    (draft.base_url == null ||
+      (typeof draft.base_url === 'string' && draftAddress(draft.base_url) === draft.base_url)) &&
+    (draft.local_timeout_seconds == null || Number.isFinite(draft.local_timeout_seconds)) &&
+    typeof draft.manualModel === 'boolean'
+  )
+}
 
 // Remember only the selected connection while browser sign-in is in progress.
 // Credentials and callback/authorization URLs stay out of browser storage.
@@ -45,6 +101,8 @@ export function AISettingsForm() {
     key_configured: false,
   })
   const [key, setKey] = useState('')
+  const [needsAddress, setNeedsAddress] = useState(false)
+  const [loadedSettings, setLoadedSettings] = useState<AISettings | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [models, setModels] = useState<AIModel[]>([])
@@ -70,7 +128,8 @@ export function AISettingsForm() {
   }, [])
 
   const loadModels = useCallback(
-    async (provider: string, mode: AIAuthMode, apiKey = '') => {
+    async (provider: string, mode: AIAuthMode, apiKey = '', baseURL = '') => {
+      const local = provider === 'local'
       cancelModels()
       const sequence = modelRequest.current.sequence
       const controller = new AbortController()
@@ -80,13 +139,21 @@ export function AISettingsForm() {
       setModelsError('')
       try {
         const result = await api<AIModels>(
-          apiKey
+          apiKey || local
             ? '/ai/models'
             : `/ai/models?provider=${encodeURIComponent(provider)}&auth_mode=${mode}`,
           {
             signal: controller.signal,
-            ...(apiKey
-              ? { method: 'POST', body: { provider, auth_mode: mode, api_key: apiKey } }
+            ...(apiKey || local
+              ? {
+                  method: 'POST',
+                  body: {
+                    provider,
+                    auth_mode: mode,
+                    ...(apiKey ? { api_key: apiKey } : {}),
+                    ...(local ? { base_url: baseURL } : {}),
+                  },
+                }
               : {}),
           }
         )
@@ -95,7 +162,7 @@ export function AISettingsForm() {
           throw new Error('The provider returned an unexpected model list.')
         setModels(result.models)
         setModelsState('ready')
-        if (mode === 'api_key' && !apiKey) {
+        if (mode === 'api_key' && !apiKey && !local) {
           savedKeys.current[provider] = true
           setForm((value) =>
             value.provider === provider && authMode(value.auth_mode) === mode
@@ -120,6 +187,7 @@ export function AISettingsForm() {
           if (
             mode === 'api_key' &&
             !apiKey &&
+            !local &&
             error instanceof APIError &&
             error.code === 'ai_provider'
           ) {
@@ -223,7 +291,12 @@ export function AISettingsForm() {
         }
       : { ...resource.data, auth_mode: authMode(resource.data.auth_mode) }
     savedKeys.current[resource.data.provider] = resource.data.key_configured
-    setForm(saved)
+    setNeedsAddress(false)
+    setLoadedSettings(resource.data)
+    setForm({
+      ...saved,
+      local_timeout_seconds: saved.local_timeout_seconds || defaultLocalTimeoutSeconds,
+    })
     setKey('')
     setModels([])
     setModelsState('idle')
@@ -234,7 +307,10 @@ export function AISettingsForm() {
     setAuthorizationURL('')
     setCallback('')
     if (saved.auth_mode === 'subscription') void connectSubscription(saved.provider)
-    else if (saved.key_configured) void loadModels(saved.provider, 'api_key')
+    else if (saved.provider === 'local') {
+      const address = draftAddress(saved.base_url)
+      if (address) void loadModels('local', 'api_key', '', address)
+    } else if (saved.key_configured) void loadModels(saved.provider, 'api_key')
   }, [resource.data, cancelModels, cancelSubscription, loadModels, connectSubscription])
 
   useEffect(() => {
@@ -268,7 +344,7 @@ export function AISettingsForm() {
     connectSubscription,
   ])
 
-  function chooseConnection(provider: string, mode: AIAuthMode) {
+  function chooseConnection(provider: string, mode: AIAuthMode, discoverLocal = true) {
     if (provider !== 'openai' || mode !== 'subscription') rememberPendingLogin(false)
     cancelModels()
     cancelSubscription()
@@ -291,7 +367,23 @@ export function AISettingsForm() {
     setAuthorizationURL('')
     setCallback('')
     if (mode === 'subscription') void connectSubscription(provider)
-    else void loadModels(provider, 'api_key')
+    else if (provider !== 'local') void loadModels(provider, 'api_key')
+    else if (form.base_url && discoverLocal) void loadModels(provider, 'api_key', '', form.base_url)
+  }
+
+  function changeAddress(value: string) {
+    setNeedsAddress(false)
+    if (localEndpoint(value) === localEndpoint(form.base_url)) {
+      setForm({ ...form, base_url: value })
+      return
+    }
+    cancelModels()
+    setForm({ ...form, base_url: value, model: '' })
+    setKey('')
+    setModels([])
+    setModelsState('idle')
+    setModelsError('')
+    setError('')
   }
 
   function changeKey(value: string) {
@@ -302,6 +394,53 @@ export function AISettingsForm() {
     setModelsError('')
     setError('')
   }
+
+  function applyDraft(value: ProviderDraft) {
+    const address = value.base_url ?? ''
+    if (value.provider !== form.provider || value.auth_mode !== authMode(form.auth_mode)) {
+      chooseConnection(value.provider, value.auth_mode, false)
+    } else if (
+      value.provider === 'local' &&
+      localEndpoint(address) !== localEndpoint(form.base_url)
+    ) {
+      // Model lists and typed credentials belong to the endpoint where they were entered.
+      changeAddress(address)
+    }
+    setNeedsAddress(value.base_url === null)
+    setForm((current) => ({
+      ...current,
+      provider: value.provider,
+      auth_mode: value.auth_mode,
+      model: value.model,
+      enabled: value.enabled,
+      base_url: address,
+      local_timeout_seconds:
+        value.local_timeout_seconds === null
+          ? undefined
+          : (value.local_timeout_seconds ?? defaultLocalTimeoutSeconds),
+    }))
+    setManualModel(value.manualModel)
+  }
+  const baseline =
+    resource.data &&
+    draftFields({
+      ...resource.data,
+      local_timeout_seconds: resource.data.local_timeout_seconds || defaultLocalTimeoutSeconds,
+    })
+  const fields = draftFields(form, needsAddress)
+  const draft = useAuthoringDraft({
+    scope: 'assistant-settings',
+    record: 'hub',
+    revision: JSON.stringify(baseline),
+    enabled: !!resource.data && loadedSettings === resource.data,
+    value: { ...fields, manualModel },
+    dirty: JSON.stringify(fields) !== JSON.stringify(baseline),
+    restore: applyDraft,
+    discard: () => {
+      if (baseline) applyDraft({ ...baseline, manualModel: false })
+    },
+    validate: isProviderDraft,
+  })
 
   async function save(event: FormEvent) {
     event.preventDefault()
@@ -317,10 +456,17 @@ export function AISettingsForm() {
           model: form.model.trim(),
           enabled: form.enabled,
           ...(mode === 'api_key' && key ? { api_key: key } : {}),
+          ...(form.provider === 'local'
+            ? {
+                base_url: (form.base_url || '').trim(),
+                local_timeout_seconds: form.local_timeout_seconds ?? defaultLocalTimeoutSeconds,
+              }
+            : {}),
         },
       })
       setKey('')
       rememberPendingLogin(false)
+      draft.clear()
       resource.setData(saved)
       hub.notify('Brew assistant settings saved.')
     } catch (error) {
@@ -334,11 +480,20 @@ export function AISettingsForm() {
   const mode = authMode(form.auth_mode)
   const subscriptionMode = mode === 'subscription'
   const claudeSubscription = subscriptionMode && form.provider === 'anthropic'
+  const local = form.provider === 'local'
+  // A key for a local server belongs to the address it was saved with.
+  const keySaved = local
+    ? resource.data?.provider === 'local' &&
+      resource.data.key_configured &&
+      localEndpoint(resource.data.base_url) === localEndpoint(form.base_url)
+    : form.key_configured
   const loadingModels = modelsState === 'loading'
   const currentNotListed = form.model && !models.some((model) => model.id === form.model)
   const canLoadModels = subscriptionMode
     ? Boolean(subscription?.authenticated)
-    : Boolean(key || form.key_configured)
+    : local
+      ? Boolean(form.base_url?.trim())
+      : Boolean(key || form.key_configured)
   return (
     <form onSubmit={save}>
       <label className="check-field">
@@ -356,15 +511,36 @@ export function AISettingsForm() {
           disabled={busy}
           onChange={(event) => {
             const provider = event.target.value
-            chooseConnection(provider, provider === 'gemini' ? 'api_key' : mode)
+            chooseConnection(
+              provider,
+              provider === 'gemini' || provider === 'local' ? 'api_key' : mode
+            )
           }}
         >
           <option value="openai">OpenAI / ChatGPT</option>
           <option value="anthropic">Anthropic / Claude</option>
           <option value="gemini">Google / Gemini</option>
+          <option value="local">Local or compatible server</option>
         </select>
       </Field>
-      {form.provider !== 'gemini' && (
+      {local && (
+        <Field
+          label="Server address"
+          hint="Enter an address the computer running the Hub can reach, usually ending in /v1. If the Hub runs on a Pi or in a container, localhost means that Pi or container, not this device."
+        >
+          <input
+            type="url"
+            value={form.base_url || ''}
+            required={form.enabled}
+            disabled={busy}
+            maxLength={512}
+            autoComplete="off"
+            onChange={(event) => changeAddress(event.target.value)}
+            placeholder="http://192.168.1.20:11434/v1"
+          />
+        </Field>
+      )}
+      {form.provider !== 'gemini' && !local && (
         <Field label="Connection method">
           <select
             value={mode}
@@ -495,23 +671,27 @@ export function AISettingsForm() {
         </section>
       ) : (
         <Field
-          label="Provider API key"
+          label={local ? 'API key (optional)' : 'Provider API key'}
           hint={
-            form.key_configured
-              ? 'A key is saved for this provider. Leave this blank to keep it. Uses provider API billing.'
-              : form.provider === 'gemini'
-                ? 'Enter a key from Google AI Studio. Your Gemini API plan and quotas apply.'
-                : 'Enter an API key from this provider. Uses provider API billing and any eligible account credits.'
+            local
+              ? keySaved
+                ? 'A key is saved for this server. Leave this blank to keep it.'
+                : 'Leave this blank if your server has no key, or to keep one already saved for this address.'
+              : form.key_configured
+                ? 'A key is saved for this provider. Leave this blank to keep it. Uses provider API billing.'
+                : form.provider === 'gemini'
+                  ? 'Enter a key from Google AI Studio. Your Gemini API plan and quotas apply.'
+                  : 'Enter an API key from this provider. Uses provider API billing and any eligible account credits.'
           }
         >
           <input
             type="password"
             autoComplete="new-password"
-            required={form.enabled && !form.key_configured}
+            required={form.enabled && !form.key_configured && !local}
             disabled={busy}
             value={key}
             onChange={(event) => changeKey(event.target.value)}
-            placeholder={form.key_configured ? '•••••••• · key configured' : ''}
+            placeholder={keySaved ? '•••••••• · key configured' : ''}
           />
         </Field>
       )}
@@ -520,86 +700,161 @@ export function AISettingsForm() {
           type="button"
           variant="secondary"
           disabled={busy || subscriptionBusy || loadingModels || !canLoadModels}
-          onClick={() => void loadModels(form.provider, mode, subscriptionMode ? '' : key)}
+          onClick={() =>
+            void loadModels(
+              form.provider,
+              mode,
+              subscriptionMode ? '' : key,
+              (form.base_url || '').trim()
+            )
+          }
         >
           <RefreshCw size={15} className={loadingModels ? 'spin' : ''} />
           {loadingModels
             ? 'Loading models…'
-            : !subscriptionMode && (key || !form.key_configured)
+            : (local ? modelsState !== 'ready' : !subscriptionMode && (key || !form.key_configured))
               ? 'Connect and load models'
               : 'Refresh models'}
         </Button>
       </div>
-      <p className="help-text" role="status" aria-live="polite">
-        {loadingModels
-          ? claudeSubscription
-            ? 'Checking the Claude Code connection…'
-            : 'Loading models for your selected connection…'
-          : modelsState === 'ready'
-            ? models.length
-              ? claudeSubscription
-                ? 'Connected. Choose a Claude Code model alias; model availability depends on your plan.'
-                : `Connected. ${models.length} model${models.length === 1 ? '' : 's'} available. Choose a model and save your settings.`
-              : 'Connected, but no models were returned. Check your account permissions or enter a model ID manually.'
-            : 'Connect your provider to load its models. You can also enter a model ID manually.'}
+      <p
+        className="help-text"
+        role="status"
+        aria-live="polite"
+        hidden={local && modelsState !== 'ready'}
+      >
+        {local
+          ? models.length
+            ? `Connected. ${models.length} model${models.length === 1 ? '' : 's'} available.`
+            : 'Connected. No models found.'
+          : loadingModels
+            ? claudeSubscription
+              ? 'Checking the Claude Code connection…'
+              : 'Loading models for your selected connection…'
+            : modelsState === 'ready'
+              ? models.length
+                ? claudeSubscription
+                  ? 'Connected. Choose a Claude Code model alias; model availability depends on your plan.'
+                  : `Connected. ${models.length} model${models.length === 1 ? '' : 's'} available. Choose a model and save your settings.`
+                : 'Connected, but no models were returned. Check your account permissions or enter a model ID manually.'
+              : 'Connect your provider to load its models. You can also enter a model ID manually.'}
       </p>
       <ErrorBanner message={modelsError} />
-      <Field
-        label="Model"
-        hint={
-          claudeSubscription
-            ? 'These are official Claude Code aliases, not a list of your account entitlements. Default uses your account’s default model.'
-            : subscriptionMode
-              ? 'Choose a model available through your connected ChatGPT account.'
-              : 'Choose a model that supports the provider’s chat API. The available list comes from your provider account.'
-        }
-      >
-        {manualModel ? (
-          <input
-            value={form.model}
-            required={form.enabled}
-            disabled={busy}
-            onChange={(event) => setForm({ ...form, model: event.target.value })}
-            placeholder="Enter a model ID"
-          />
-        ) : (
-          <select
-            value={form.model}
-            required={form.enabled}
-            disabled={busy || loadingModels}
-            onChange={(event) => setForm({ ...form, model: event.target.value })}
-          >
-            <option value="">Choose a model</option>
-            {currentNotListed && (
-              <option value={form.model}>{form.model} · current selection</option>
-            )}
-            {models.map((model) => (
-              <option key={model.id} value={model.id}>
-                {model.name && model.name !== model.id ? `${model.name} (${model.id})` : model.id}
-              </option>
-            ))}
-          </select>
-        )}
-      </Field>
-      <label className="check-field">
-        <input
-          type="checkbox"
-          checked={manualModel}
+      {local ? (
+        <EditableChoiceField
+          label="Model"
+          listLabel="Available models"
+          placeholder="Choose or enter a model ID"
+          options={models.map((model) => model.id)}
+          value={form.model}
+          change={(model) => setForm({ ...form, model })}
+          required={form.enabled}
           disabled={busy}
-          onChange={(event) => setManualModel(event.target.checked)}
         />
-        Enter model ID manually
-      </label>
+      ) : (
+        <>
+          <Field
+            label="Model"
+            hint={
+              claudeSubscription
+                ? 'These are official Claude Code aliases, not a list of your account entitlements. Default uses your account’s default model.'
+                : subscriptionMode
+                  ? 'Choose a model available through your connected ChatGPT account.'
+                  : 'Choose a model that supports the provider’s chat API. The available list comes from your provider account.'
+            }
+          >
+            {manualModel ? (
+              <input
+                value={form.model}
+                required={form.enabled}
+                disabled={busy}
+                onChange={(event) => setForm({ ...form, model: event.target.value })}
+                placeholder="Enter a model ID"
+              />
+            ) : (
+              <select
+                value={form.model}
+                required={form.enabled}
+                disabled={busy || loadingModels}
+                onChange={(event) => setForm({ ...form, model: event.target.value })}
+              >
+                <option value="">Choose a model</option>
+                {currentNotListed && (
+                  <option value={form.model}>{form.model} · current selection</option>
+                )}
+                {models.map((model) => (
+                  <option key={model.id} value={model.id}>
+                    {model.name && model.name !== model.id
+                      ? `${model.name} (${model.id})`
+                      : model.id}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
+          <label className="check-field">
+            <input
+              type="checkbox"
+              checked={manualModel}
+              disabled={busy}
+              onChange={(event) => setManualModel(event.target.checked)}
+            />
+            Enter model ID manually
+          </label>
+        </>
+      )}
+      {local && (
+        <Field
+          label="Answer timeout (seconds)"
+          hint="Allow 1 to 1,800 seconds for an answer. The default is 120 seconds. Loading the model list has a separate 20-second timeout."
+        >
+          <input
+            type="number"
+            min={1}
+            max={1800}
+            step={1}
+            value={form.local_timeout_seconds ?? ''}
+            placeholder={String(defaultLocalTimeoutSeconds)}
+            disabled={busy}
+            onChange={(event) =>
+              setForm({
+                ...form,
+                local_timeout_seconds:
+                  event.target.value === '' ? undefined : event.target.valueAsNumber,
+              })
+            }
+          />
+        </Field>
+      )}
       <p className="help-text">
         Enable AI monitoring separately when you start a brew or from that machine’s live controls.
         Observations stay with that session in the brew journal.{' '}
         <a href="#/overview">Open your machines</a> to choose a brew to monitor.
       </p>
       <p className="help-text">
-        Selected recipes and readings are sent to your chosen provider. Suggestions are advisory;
-        the assistant cannot start a machine or change its outputs. You review recipe drafts and
-        send changes yourself.
+        Selected recipes and readings are sent to {local ? 'this server' : 'your chosen provider'}.
+        Suggestions are advisory; the assistant cannot start a machine or change its outputs. You
+        review recipe drafts and send changes yourself.
       </p>
+      {local && fields.base_url === null && (
+        <p className="help-text">
+          Re-enter your server address when you return. Browser drafts can keep an HTTP or HTTPS
+          address without sign-in details, a query, or a fragment.
+        </p>
+      )}
+      {key && (
+        <p className="help-text">
+          Save assistant settings before leaving to keep this API key. It stays out of browser
+          drafts.
+        </p>
+      )}
+      {callback && (
+        <p className="help-text">
+          Finish ChatGPT sign-in before leaving. The completed sign-in URL stays out of browser
+          drafts.
+        </p>
+      )}
+      {draft.notice}
       <ErrorBanner message={error || resource.error} />
       <Button type="submit" disabled={busy || subscriptionBusy || loadingModels}>
         {busy ? 'Saving…' : 'Save assistant settings'}

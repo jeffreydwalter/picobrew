@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { HubContext, type HubState } from '../context'
 import { setCSRF } from '../lib/api'
@@ -29,7 +29,7 @@ function mount() {
   return render(
     createElement(
       HubContext.Provider,
-      { value: { notify } as unknown as HubState },
+      { value: { notify, session: { authenticated: true } } as unknown as HubState },
       createElement(AISettingsForm)
     )
   )
@@ -44,6 +44,7 @@ beforeEach(() => {
   setCSRF('test-csrf')
   notify.mockReset()
   fetchMock.mockReset()
+  localStorage.clear()
   sessionStorage.clear()
 })
 afterEach(() => {
@@ -52,6 +53,53 @@ afterEach(() => {
 })
 
 describe('AI provider model discovery', () => {
+  it('recovers unsaved provider settings without restoring an API key or saving to the Hub', async () => {
+    let saved = initial
+    fetchMock.mockImplementation(async (path, options) => {
+      if (String(path) === '/api/v1/ai/settings') {
+        if (options?.method === 'PUT') {
+          const { provider, auth_mode, model, enabled } = JSON.parse(String(options.body))
+          saved = { ...initial, provider, auth_mode, model, enabled }
+        }
+        return json(saved)
+      }
+      return json({ error: { code: 'ai_key_missing', message: 'Enter a key' } }, 409)
+    })
+    const user = userEvent.setup()
+    const view = mount()
+    await user.selectOptions(await screen.findByLabelText('Provider'), 'gemini')
+    await user.click(screen.getByLabelText('Enter model ID manually'))
+    fireEvent.change(screen.getByLabelText('Model', { selector: 'input' }), {
+      target: { value: 'brew-model' },
+    })
+    fireEvent.change(screen.getByLabelText('Provider API key'), {
+      target: { value: 'credential-test-value' },
+    })
+    await user.click(screen.getByLabelText('Enable the brew assistant'))
+    expect(screen.getByText(/Save assistant settings before leaving/)).toBeTruthy()
+    view.unmount()
+    expect(JSON.stringify(localStorage)).toContain('brew-model')
+    expect(JSON.stringify([localStorage, sessionStorage])).not.toContain('credential-test-value')
+    mount()
+    await waitFor(() => {
+      expect((screen.getByLabelText('Provider') as HTMLSelectElement).value).toBe('gemini')
+      expect(
+        (screen.getByLabelText('Model', { selector: 'input' }) as HTMLInputElement).value
+      ).toBe('brew-model')
+    })
+    expect((screen.getByLabelText('Enable the brew assistant') as HTMLInputElement).checked).toBe(
+      true
+    )
+    expect((screen.getByLabelText('Provider API key') as HTMLInputElement).value).toBe('')
+    expect(fetchMock.mock.calls.some(([, options]) => options?.method === 'PUT')).toBe(false)
+    fireEvent.change(screen.getByLabelText('Provider API key'), {
+      target: { value: 'credential-test-value' },
+    })
+    await user.click(screen.getByRole('button', { name: 'Save assistant settings' }))
+    await waitFor(() => expect(notify).toHaveBeenCalledWith('Brew assistant settings saved.'))
+    expect(JSON.stringify(localStorage)).not.toContain('brew-model')
+  })
+
   it('uses a Gemini project key when switching from a ChatGPT subscription', async () => {
     fetchMock.mockImplementation(async (path, options) => {
       if (String(path) === '/api/v1/ai/settings')
@@ -319,7 +367,8 @@ describe('AI subscription connections', () => {
     expect(link.getAttribute('rel')).toContain('noreferrer')
     expect(screen.getByText(callbackAddress)).toBeTruthy()
     expect(modelCalls()).toHaveLength(0)
-    await user.type(screen.getByLabelText('Completed sign-in URL'), completed)
+    await user.click(screen.getByLabelText('Completed sign-in URL'))
+    await user.paste(completed)
     await user.click(screen.getByRole('button', { name: 'Finish ChatGPT sign-in' }))
     await screen.findByRole('option', { name: 'Subscription model (subscription-model)' })
     expect(screen.queryByLabelText('Completed sign-in URL')).toBeNull()
@@ -487,12 +536,19 @@ describe('ChatGPT sign-in recovery', () => {
     await user.selectOptions(await screen.findByLabelText('Connection method'), 'subscription')
     await user.click(await screen.findByRole('button', { name: 'Sign in with ChatGPT' }))
     await screen.findByRole('link', { name: 'Open ChatGPT sign-in' })
+    await user.type(
+      screen.getByLabelText('Completed sign-in URL'),
+      callbackAddress + '?code=secret-code'
+    )
+    expect(screen.getByText(/Finish ChatGPT sign-in before leaving/)).toBeTruthy()
     const stored = sessionStorage.getItem('picobrew:pending-chatgpt-login')!
     expect(JSON.parse(stored)).toEqual({ provider: 'openai', auth_mode: 'subscription' })
     expect(stored).not.toContain('secret-state')
     view.unmount()
+    expect(JSON.stringify([localStorage, sessionStorage])).not.toMatch(/secret-code|secret-state/)
     view = mount()
     await screen.findByLabelText('Completed sign-in URL')
+    expect((screen.getByLabelText('Completed sign-in URL') as HTMLInputElement).value).toBe('')
     expect((screen.getByLabelText('Connection method') as HTMLSelectElement).value).toBe(
       'subscription'
     )
@@ -537,5 +593,298 @@ describe('ChatGPT local callback completion', () => {
     expect(subscriptionCalls().some(([, options]) => options?.method === 'POST')).toBe(false)
     expect(modelCalls()).toHaveLength(1)
     view.unmount()
+  })
+})
+
+describe('Local or compatible server', () => {
+  const localURL = 'http://192.168.1.20:11434/v1'
+  const noKeyHint =
+    'Leave this blank if your server has no key, or to keep one already saved for this address.'
+
+  it('recovers an unsaved local server, model and timeout without contacting it or retaining its optional key', async () => {
+    fetchMock.mockImplementation(async (path) =>
+      String(path) === '/api/v1/ai/settings'
+        ? json(initial)
+        : json({ provider: 'openai', models: [] })
+    )
+    const nextURL = 'http://model-server:4131/team/v1'
+    const first = mount()
+    fireEvent.change(await screen.findByLabelText('Provider'), { target: { value: 'local' } })
+    fireEvent.change(screen.getByLabelText('Server address'), { target: { value: nextURL } })
+    fireEvent.change(screen.getByRole('combobox', { name: 'Model' }), {
+      target: { value: 'My model:7B' },
+    })
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Answer timeout (seconds)' }), {
+      target: { value: '450' },
+    })
+    fireEvent.change(screen.getByLabelText('API key (optional)'), {
+      target: { value: 'ephemeral-local-key' },
+    })
+    fireEvent.click(screen.getByLabelText('Enable the brew assistant'))
+    first.unmount()
+
+    const browserStorage = JSON.stringify([localStorage, sessionStorage])
+    expect(browserStorage).toContain(nextURL)
+    expect(browserStorage).not.toContain('ephemeral-local-key')
+    mount()
+    await waitFor(() =>
+      expect(screen.getByLabelText<HTMLInputElement>('Server address').value).toBe(nextURL)
+    )
+    expect(screen.getByRole<HTMLInputElement>('combobox', { name: 'Model' }).value).toBe(
+      'My model:7B'
+    )
+    expect(screen.getByLabelText<HTMLInputElement>('Answer timeout (seconds)').value).toBe('450')
+    expect(screen.getByLabelText<HTMLInputElement>('Enable the brew assistant').checked).toBe(true)
+    expect(screen.getByLabelText<HTMLInputElement>('API key (optional)').value).toBe('')
+    expect(modelCalls()).toHaveLength(0)
+    expect(fetchMock.mock.calls.some(([, options]) => options?.method === 'PUT')).toBe(false)
+    fireEvent.click(await screen.findByRole('button', { name: /discard draft/i }))
+    await waitFor(() =>
+      expect(screen.getByLabelText<HTMLSelectElement>('Provider').value).toBe('openai')
+    )
+    expect(JSON.stringify(localStorage)).not.toContain(nextURL)
+  })
+
+  it('keeps URL credentials and query or fragment values out of local drafts and their revision', async () => {
+    // Older or imported Hub settings may also contain an invalid address.
+    const original = 'https://user:original-secret@old.example/v1'
+    fetchMock.mockImplementation(async (path) =>
+      String(path) === '/api/v1/ai/settings'
+        ? json({ ...initial, provider: 'local', base_url: original })
+        : json({ provider: 'local', models: [] })
+    )
+    const view = mount()
+    const address = await screen.findByLabelText('Server address')
+    for (const value of [
+      'https://user:pending-secret@host.example/v1',
+      'https://host.example/auth/callback?code=pending-secret',
+      'https://host.example/v1#pending-secret',
+    ]) {
+      fireEvent.change(address, { target: { value } })
+      fireEvent.change(screen.getByRole('combobox', { name: 'Model' }), {
+        target: { value: 'draft-model' },
+      })
+      expect(JSON.stringify([localStorage, sessionStorage])).not.toMatch(
+        /pending-secret|original-secret/
+      )
+    }
+    view.unmount()
+    expect(JSON.stringify(localStorage)).toContain('draft-model')
+    mount()
+    await waitFor(() =>
+      expect(screen.getByRole<HTMLInputElement>('combobox', { name: 'Model' }).value).toBe(
+        'draft-model'
+      )
+    )
+    expect(screen.getByLabelText<HTMLInputElement>('Server address').value).toBe('')
+    expect(screen.getByText(/Re-enter your server address/)).toBeTruthy()
+    expect(JSON.stringify([localStorage, sessionStorage])).not.toMatch(
+      /pending-secret|original-secret/
+    )
+  })
+
+  it('connects and saves without an API key after a subscription', async () => {
+    let saved: unknown
+    fetchMock.mockImplementation(async (path, options) => {
+      if (String(path) === '/api/v1/ai/settings') {
+        if (options?.method !== 'PUT') return json({ ...initial, auth_mode: 'subscription' })
+        saved = JSON.parse(String(options.body))
+        return json({ ...initial, ...(saved as AISettings) })
+      }
+      if (String(path).includes('/ai/subscription'))
+        return json({ provider: 'openai', authenticated: false })
+      return json({ provider: 'local', models: [{ id: 'small:4b', name: 'small:4b' }] })
+    })
+    const user = userEvent.setup()
+    mount()
+    await user.selectOptions(await screen.findByLabelText('Provider'), 'local')
+    expect(screen.queryByLabelText('Connection method')).toBeNull()
+    const timeout = screen.getByRole<HTMLInputElement>('spinbutton', {
+      name: 'Answer timeout (seconds)',
+    })
+    expect(timeout.value).toBe('120')
+    await user.clear(timeout)
+    await user.type(timeout, '900')
+    expect(screen.queryByText(/billing/i)).toBeNull()
+    expect(modelCalls()).toHaveLength(0)
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Connect and load models' }).disabled
+    ).toBe(true)
+    await user.type(screen.getByLabelText('Server address'), localURL)
+    await user.click(screen.getByRole('button', { name: 'Connect and load models' }))
+    await screen.findByText('Connected. 1 model available.')
+    expect(JSON.parse(String(modelCalls()[0]?.[1]?.body))).toEqual({
+      provider: 'local',
+      auth_mode: 'api_key',
+      base_url: localURL,
+    })
+    expect(screen.getByRole('button', { name: 'Refresh models' })).toBeTruthy()
+    expect(screen.queryByLabelText('Enter model ID manually')).toBeNull()
+    const model = screen.getByRole<HTMLInputElement>('combobox', { name: 'Model' })
+    await user.click(model)
+    await user.keyboard('{ArrowDown}{Enter}')
+    expect(model.value).toBe('small:4b')
+    await user.click(screen.getByLabelText('Enable the brew assistant'))
+    await user.click(screen.getByRole('button', { name: 'Save assistant settings' }))
+    await waitFor(() =>
+      expect(saved).toEqual({
+        provider: 'local',
+        auth_mode: 'api_key',
+        model: 'small:4b',
+        enabled: true,
+        base_url: localURL,
+        local_timeout_seconds: 900,
+      })
+    )
+  })
+
+  it('clears models and the saved-key status when the address changes', async () => {
+    fetchMock.mockImplementation(async (path) =>
+      String(path) === '/api/v1/ai/settings'
+        ? json({
+            ...initial,
+            provider: 'local',
+            base_url: localURL,
+            model: 'small:4b',
+            key_configured: true,
+          })
+        : json({ provider: 'local', models: [{ id: 'large:30b', name: 'large:30b' }] })
+    )
+    const user = userEvent.setup()
+    mount()
+    await screen.findByText('Connected. 1 model available.')
+    const model = screen.getByRole<HTMLInputElement>('combobox', { name: 'Model' })
+    expect(model.value).toBe('small:4b')
+    await user.click(model)
+    screen.getByRole('option', { name: 'large:30b' })
+    await user.keyboard('{Escape}')
+    expect(model.value).toBe('small:4b')
+    screen.getByText('A key is saved for this server. Leave this blank to keep it.')
+    const address = screen.getByLabelText('Server address')
+    await user.type(address, '2')
+    expect(screen.queryByRole('option', { name: 'large:30b' })).toBeNull()
+    screen.getByText(noKeyHint)
+    // Switching providers must not claim the new address has a key.
+    await user.selectOptions(screen.getByLabelText('Provider'), 'gemini')
+    await user.selectOptions(screen.getByLabelText('Provider'), 'local')
+    screen.getByText(noKeyHint)
+    await user.type(screen.getByLabelText('Server address'), '{Backspace}')
+    screen.getByText('A key is saved for this server. Leave this blank to keep it.')
+  })
+
+  it('keeps a pending key and model on the same endpoint and clears both for a different one', async () => {
+    const nextURL = 'http://192.168.1.30:11434/v1'
+    let saved: unknown
+    fetchMock.mockImplementation(async (path, options) => {
+      if (String(path) === '/api/v1/ai/settings') {
+        if (options?.method === 'PUT') {
+          saved = JSON.parse(String(options.body))
+          return json({ ...initial, ...(saved as AISettings) })
+        }
+        return json({ ...initial, provider: 'local', base_url: localURL, model: 'old-model' })
+      }
+      const { base_url } = JSON.parse(String(options?.body))
+      const id = base_url === nextURL ? 'new-model' : 'old-model'
+      return json({ provider: 'local', models: [{ id, name: id }] })
+    })
+    const user = userEvent.setup()
+    mount()
+    await screen.findByRole('button', { name: 'Refresh models' })
+    const address = screen.getByLabelText('Server address')
+    const key = screen.getByLabelText<HTMLInputElement>('API key (optional)')
+    const model = screen.getByRole<HTMLInputElement>('combobox', { name: 'Model' })
+    await user.type(key, 'first-server-key')
+    await user.type(address, '/')
+    expect(key.value).toBe('first-server-key')
+    expect(model.value).toBe('old-model')
+
+    await user.clear(address)
+    await user.type(address, nextURL)
+    expect(key.value).toBe('')
+    expect(model.value).toBe('')
+    await user.click(screen.getByRole('button', { name: 'Connect and load models' }))
+    await screen.findByText('Connected. 1 model available.')
+    expect(JSON.parse(String(modelCalls().at(-1)?.[1]?.body))).toEqual({
+      provider: 'local',
+      auth_mode: 'api_key',
+      base_url: nextURL,
+    })
+    await user.click(model)
+    await user.click(screen.getByRole('option', { name: 'new-model' }))
+    await user.click(screen.getByLabelText('Enable the brew assistant'))
+    await user.click(screen.getByRole('button', { name: 'Save assistant settings' }))
+    await waitFor(() =>
+      expect(saved).toEqual({
+        provider: 'local',
+        auth_mode: 'api_key',
+        base_url: nextURL,
+        model: 'new-model',
+        enabled: true,
+        local_timeout_seconds: 120,
+      })
+    )
+  })
+
+  it('accepts whole-second local timeouts from 1 through 1800 and omits the setting for hosted providers', async () => {
+    let saved: unknown
+    fetchMock.mockImplementation(async (path, options) => {
+      if (String(path) === '/api/v1/ai/settings') {
+        if (options?.method === 'PUT') {
+          saved = JSON.parse(String(options.body))
+          return json({ ...initial, ...(saved as AISettings) })
+        }
+        return json({ ...initial, provider: 'local', base_url: localURL, local_timeout_seconds: 0 })
+      }
+      return json({ provider: String(path).includes('gemini') ? 'gemini' : 'local', models: [] })
+    })
+    const user = userEvent.setup()
+    mount()
+    const timeout = await screen.findByRole<HTMLInputElement>('spinbutton', {
+      name: 'Answer timeout (seconds)',
+    })
+    expect(timeout.value).toBe('120')
+    for (const [value, valid] of [
+      ['0', false],
+      ['1', true],
+      ['1.5', false],
+      ['1800', true],
+      ['1801', false],
+    ] as const) {
+      await user.clear(timeout)
+      await user.type(timeout, value)
+      expect(timeout.checkValidity()).toBe(valid)
+    }
+    await user.selectOptions(screen.getByLabelText('Provider'), 'gemini')
+    expect(screen.queryByRole('spinbutton', { name: 'Answer timeout (seconds)' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Save assistant settings' }))
+    await waitFor(() =>
+      expect(saved).toEqual({ provider: 'gemini', auth_mode: 'api_key', model: '', enabled: false })
+    )
+  })
+
+  it('accepts a custom model ID when discovery returns an empty list or fails', async () => {
+    let models = 0
+    fetchMock.mockImplementation(async (path) => {
+      if (String(path) === '/api/v1/ai/settings')
+        return json({ ...initial, provider: 'local', base_url: localURL })
+      models += 1
+      return models === 1
+        ? json({ provider: 'local', models: [] })
+        : json({ error: { code: 'ai_provider', message: 'The server is off' } }, 502)
+    })
+    const user = userEvent.setup()
+    mount()
+    await screen.findByText('Connected. No models found.')
+    const model = screen.getByRole<HTMLInputElement>('combobox', { name: 'Model' })
+    await user.type(model, 'Custom:7b')
+    await user.keyboard('{Enter}')
+    expect(model.value).toBe('Custom:7b')
+    await user.click(screen.getByRole('button', { name: 'Refresh models' }))
+    await screen.findByText('The server is off')
+    screen.getByText(noKeyHint)
+    expect(model.value).toBe('Custom:7b')
+    await user.clear(model)
+    await user.type(model, 'other:latest')
+    expect(model.value).toBe('other:latest')
   })
 })

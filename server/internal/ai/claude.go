@@ -211,7 +211,7 @@ func (c *Client) assistClaude(ctx context.Context, cfg Config, input Request, da
 	if !status.Authenticated {
 		return Result{}, errors.New("Claude subscription is not connected; sign in with claude auth login on the Hub host")
 	}
-	command.Args = append(claudeIsolationArgs(), "-p", "--tools", "", "--disallowedTools", "mcp__*", "--no-session-persistence", "--max-turns", "1", "--output-format", "json", "--permission-prompts", "none", "--system-prompt", systemPrompt)
+	command.Args = append(claudeIsolationArgs(), "-p", "--tools", "", "--disallowedTools", "mcp__*", "--no-session-persistence", "--max-turns", "1", "--output-format", "json", "--permission-prompts", "none", "--system-prompt", promptFor(input.Mode))
 	if cfg.Model != "" {
 		command.Args = append(command.Args, "--model", cfg.Model)
 	}

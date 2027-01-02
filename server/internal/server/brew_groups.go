@@ -56,7 +56,10 @@ const groupKind = "brew-group"
 const inviteKind = "brew-invite"
 
 func listRecords[T any](s *Server, kind string) ([]T, error) {
-	rows, err := s.db.List(kind)
+	return decodeRecords[T](s.db.List(kind))
+}
+
+func decodeRecords[T any](rows []json.RawMessage, err error) ([]T, error) {
 	if err != nil {
 		return nil, err
 	}

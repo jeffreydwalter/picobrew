@@ -2,7 +2,7 @@ import { ConditioningFields } from './FermentationPlan'
 import { RecipeStyleField } from './RecipeStyleField'
 import { MeasureChoice, QuantityField, useRecipeQuantity } from './RecipeMeasures'
 import { BeerCrafter, ReferenceLists } from './BeerCrafter'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, ArrowRight, Plus, Save, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { useHub } from '../context'
 import type { Recipe, Unit } from '../types'
@@ -143,13 +143,32 @@ function BrewSchedule({ recipe, hops, unit }: { recipe: Recipe; hops: HopAdditio
   )
 }
 
+export function newGuideSession() {
+  return {
+    draft: initialGuide(),
+    selected: '',
+    selectedSlot: null as number | null,
+    stage: 0,
+    conditioning: {} as Pick<Recipe, 'fermentation' | 'carbonation'>,
+  }
+}
+export type GuideSession = ReturnType<typeof newGuideSession>
+
 export function RecipeWizard({
+  session,
+  change,
+  dirty,
+  notice,
   busy,
   error,
   save,
   advanced,
   back,
 }: {
+  session: GuideSession
+  change: (update: (current: GuideSession) => GuideSession) => void
+  dirty: boolean
+  notice: ReactNode
   busy: boolean
   error: string
   save: (recipe: Recipe) => void
@@ -159,31 +178,36 @@ export function RecipeWizard({
   const hub = useHub()
   const formatQuantity = useRecipeQuantity()
   const profiles = hub.profiles.filter((p) => knownModels.includes(p.id))
-  const [selected, setSelected] = useState('')
+  const { selected, draft, selectedSlot, stage, conditioning } = session
   const available = hub.devices.filter((d) => profiles.some((p) => p.id === profileID(d.model)))
   const preferred = available.find((d) => d.online) ?? available[0]
   const profile =
     profiles.find((p) => p.id === (selected || (preferred && profileID(preferred.model)))) ??
     profiles[0]
-  const [draft, setDraft] = useState(initialGuide)
-  const [selectedSlot, setSelectedSlot] = useState<number | null>(null)
-  const [stage, setStage] = useState(0)
   const [problem, setProblem] = useState('')
   const heading = useRef<HTMLHeadingElement>(null)
-  const entered = useRef(false)
-  function patch(values: Partial<GuidedDraft>) {
-    entered.current = true
-    if (profile && !selected) setSelected(profile.id)
+  const previousStage = useRef(stage)
+  function patch(values: Partial<GuidedDraft>, brewer?: string) {
     setProblem('')
-    setDraft((d) => ({ ...d, ...values }))
+    change((current) => ({
+      ...current,
+      draft: { ...current.draft, ...values },
+      selected: brewer ?? (current.selected || profile?.id || ''),
+    }))
+  }
+  function setStage(stage: number) {
+    change((current) => ({ ...current, stage, selected: current.selected || profile?.id || '' }))
+  }
+  function setSelectedSlot(selectedSlot: number | null) {
+    change((current) => ({ ...current, selectedSlot }))
   }
   useEffect(() => {
-    if (entered.current) heading.current?.focus()
+    if (stage !== previousStage.current) heading.current?.focus()
+    previousStage.current = stage
   }, [stage])
-  const [conditioning, setConditioning] = useState<Pick<Recipe, 'fermentation' | 'carbonation'>>({})
   const recipe = profile && { ...guidedRecipe(draft, profile), ...conditioning }
   function openAdvanced() {
-    if (entered.current && recipe) return advanced(recipe)
+    if (dirty && recipe) return advanced(recipe)
     const base = newRecipe()
     if (profile) {
       base.source_model = profile.id
@@ -199,7 +223,6 @@ export function RecipeWizard({
       setProblem(message)
       return
     }
-    if (!selected) setSelected(profile.id)
     if (stage === 3) save(recipe)
     else setStage(stage + 1)
   }
@@ -241,17 +264,15 @@ export function RecipeWizard({
       <ReferenceLists />
       <PageTitle
         title="Create a recipe"
-        back={() => {
-          if (!entered.current || window.confirm('Leave this recipe without saving your changes?'))
-            back()
-        }}
+        back={back}
         actions={
           <Button variant="secondary" disabled={busy} onClick={openAdvanced}>
             <SlidersHorizontal size={16} /> Advanced editor
           </Button>
         }
       />
-      <section className="panel guide-panel" aria-label="Recipe wizard">
+      {notice}
+      <section className="panel guide-panel" aria-label="Recipe wizard" inert={busy}>
         <ol className="guide-progress">
           {stages.map((label, i) => (
             <li key={label} aria-current={stage === i ? 'step' : undefined}>
@@ -303,14 +324,17 @@ export function RecipeWizard({
                     <select
                       value={profile.id}
                       onChange={(e) => {
-                        patch({
-                          batch: '',
-                          ...(draft.customMash ? {} : { rests: [] }),
-                          ...(draft.mashPreset === 'infusion' && !usesPicoPakRouting(e.target.value)
-                            ? { mashPreset: 'standard' }
-                            : {}),
-                        })
-                        setSelected(e.target.value)
+                        patch(
+                          {
+                            batch: '',
+                            ...(draft.customMash ? {} : { rests: [] }),
+                            ...(draft.mashPreset === 'infusion' &&
+                            !usesPicoPakRouting(e.target.value)
+                              ? { mashPreset: 'standard' }
+                              : {}),
+                          },
+                          e.target.value
+                        )
                       }}
                     >
                       {profiles.map((p) => (
@@ -338,13 +362,6 @@ export function RecipeWizard({
                 <Button
                   variant="secondary"
                   onClick={() => {
-                    if (
-                      entered.current &&
-                      !window.confirm(
-                        'Open the machine program editor? Only the name carries over from this draft.'
-                      )
-                    )
-                      return
                     hub.navigate(
                       '/recipes/new?mode=program&model=' +
                         profile.id +
@@ -363,13 +380,9 @@ export function RecipeWizard({
                 <Button
                   variant="secondary"
                   onClick={() => {
-                    if (
-                      !entered.current ||
-                      window.confirm('Leave this draft and browse ingredient recipes?')
+                    hub.navigate(
+                      '/catalog?kind=recipe&model=' + encodeURIComponent(profile?.id || 'pico-s')
                     )
-                      hub.navigate(
-                        '/catalog?kind=recipe&model=' + encodeURIComponent(profile?.id || 'pico-s')
-                      )
                   }}
                 >
                   Start from an ingredient recipe
@@ -814,8 +827,10 @@ export function RecipeWizard({
                 <ConditioningFields
                   recipe={recipe}
                   change={(patch) => {
-                    entered.current = true
-                    setConditioning((current) => ({ ...current, ...patch }))
+                    change((current) => ({
+                      ...current,
+                      conditioning: { ...current.conditioning, ...patch },
+                    }))
                   }}
                 />
                 <BeerCrafter recipe={recipe} />

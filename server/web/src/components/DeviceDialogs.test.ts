@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import userEvent from '@testing-library/user-event'
 import { HubContext, type HubState } from '../context'
 import { setCSRF } from '../lib/api'
+import { readDrafts } from '../lib/authoringDrafts'
 import type { Device } from '../types'
 import { DeviceDialog, HubConnectionStatus } from './DeviceDialogs'
 import { StockBrewerFleet } from './StockBrewerFleet'
@@ -55,13 +56,13 @@ function hub(device?: Device): HubState {
   } as unknown as HubState
 }
 
-function show(device?: Device) {
+function show(device?: Device, usbJobId?: string) {
   const state = hub(device)
   render(
     createElement(
       HubContext.Provider,
       { value: state },
-      createElement(DeviceDialog, { device, onClose })
+      createElement(DeviceDialog, { device, usbJobId, onClose })
     )
   )
   return state
@@ -75,6 +76,8 @@ function json(value: unknown, status = 200) {
 }
 
 beforeEach(() => {
+  window.localStorage.clear()
+  window.sessionStorage.clear()
   fetchMock.mockReset()
   discover.mockReset().mockResolvedValue(json({ candidates: [], partial: false }))
   onClose.mockReset()
@@ -102,6 +105,93 @@ afterEach(() => {
 })
 
 describe('automatic physical-machine connections', () => {
+  it('restores machine details on return without storing credentials or issuing a command', async () => {
+    const user = userEvent.setup()
+    const device = machine()
+    const target = { scope: 'machine-connection', record: 'device/' + device.id }
+    const name = 'Basement brewer'
+    const address = 'http://brewer:private-url-value@brewer.local/?token=private-query-value'
+    const key = 'private-api-key-value'
+    const field = (label: string) => screen.getByLabelText<HTMLInputElement>(label)
+    show(device)
+    fireEvent.change(field('Machine name'), { target: { value: name } })
+    fireEvent.change(field('Location'), { target: { value: 'Basement' } })
+    fireEvent.change(field('Machine URL'), { target: { value: address } })
+    await user.click(screen.getByRole('button', { name: 'Replace saved key' }))
+    fireEvent.change(field('Machine API key'), { target: { value: key } })
+    expect(screen.getByText(/This address is excluded from drafts/)).toBeTruthy()
+    cleanup()
+
+    const drafts = readDrafts(localStorage, target)
+    expect(drafts).toHaveLength(1)
+    expect(drafts[0].value).toEqual({
+      name,
+      location: 'Basement',
+      model: 'pico-s',
+      adapter: 'pico-standalone',
+      enabled: true,
+      address: null,
+      useExistingKey: true,
+    })
+    for (const storage of [localStorage, sessionStorage]) {
+      const contents = JSON.stringify(Object.entries(storage))
+      for (const secret of ['private-url-value', 'private-query-value', key]) {
+        expect(contents).not.toContain(secret)
+      }
+    }
+    show(device)
+    expect(await screen.findByDisplayValue(name)).toBeTruthy()
+    expect(field('Location').value).toBe('Basement')
+    expect(field('Machine URL').value).toBe('')
+    expect(field('Machine API key').value).toBe('')
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    fireEvent.change(field('Machine URL'), { target: { value: 'http://192.168.8.9' } })
+    cleanup()
+    show(device)
+    expect(await screen.findByDisplayValue('http://192.168.8.9')).toBeTruthy()
+    expect(fetchMock).not.toHaveBeenCalled()
+    fetchMock.mockResolvedValueOnce(json({ error: { message: 'Could not save' } }, 500))
+    await user.click(screen.getByRole('button', { name: 'Save machine' }))
+    await screen.findByText('Could not save')
+    expect(readDrafts(localStorage, target)).toHaveLength(1)
+    fetchMock.mockResolvedValueOnce(json(machine({ name })))
+    await user.click(screen.getByRole('button', { name: 'Save machine' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(readDrafts(localStorage, target)).toHaveLength(0)
+  })
+
+  it('isolates new-machine drafts for different USB setups without storing their handles', async () => {
+    const firstJob = 'e23a0b51c48de2ccba95f8b9c326e106'
+    const secondJob = '655672b77420fce79fba23ae100d0b82'
+    fetchMock.mockImplementation(async (input, options) => {
+      expect(options?.method).toBe('GET')
+      return json({
+        created_at: String(input).endsWith(firstJob)
+          ? '2027-01-01T12:00:01Z'
+          : '2027-01-01T12:00:02Z',
+      })
+    })
+    show(undefined, firstJob)
+    await waitFor(() => expect(screen.queryByText(/Loading this USB setup/)).toBeNull())
+    fireEvent.change(screen.getByLabelText('Machine name'), { target: { value: 'USB kitchen' } })
+    cleanup()
+    for (const storage of [localStorage, sessionStorage]) {
+      expect(JSON.stringify(Object.entries(storage))).not.toContain(firstJob)
+    }
+    show(undefined, secondJob)
+    await waitFor(() => expect(screen.queryByText(/Loading this USB setup/)).toBeNull())
+    expect(screen.getByLabelText<HTMLInputElement>('Machine name').value).toBe('')
+    cleanup()
+    show(undefined, firstJob)
+    expect(await screen.findByDisplayValue('USB kitchen')).toBeTruthy()
+    expect(fetchMock.mock.calls.map(([, options]) => options?.method)).toEqual([
+      'GET',
+      'GET',
+      'GET',
+    ])
+  })
+
   it('assigns a journal batch to the chosen PicoFerm and offers only its unclaimed recordings', async () => {
     const user = userEvent.setup()
     const state = hub(machine())

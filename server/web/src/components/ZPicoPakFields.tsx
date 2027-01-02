@@ -1,6 +1,6 @@
 import type { MachineRecipe } from '../types'
-import { Button, Field } from './ui'
-import type { ReactNode } from 'react'
+import { Button, Confirm, Field } from './ui'
+import { useState, type ReactNode } from 'react'
 
 export function ZPicoPakFields({
   program,
@@ -13,6 +13,7 @@ export function ZPicoPakFields({
   children: ReactNode
   library: boolean
 }) {
+  const [converting, setConverting] = useState(false)
   const pak = program.z_pak!
   const canEditAsPico =
     !pak.step_options.some((step) => step.action !== 0) &&
@@ -73,22 +74,22 @@ export function ZPicoPakFields({
       </div>
       {children}
       {library && canEditAsPico && (
-        <Button
-          type="button"
-          variant="secondary"
-          onClick={() => {
-            if (
-              !window.confirm(
-                'Remove the Z adapter setup and kit adjustments from this library copy to edit it as a standard Pico program?'
-              )
-            )
-              return
-            const { z_pak: _kit, ...copy } = program
-            onChange(copy)
-          }}
-        >
+        <Button type="button" variant="secondary" onClick={() => setConverting(true)}>
           Edit as a standard Pico program
         </Button>
+      )}
+      {converting && (
+        <Confirm
+          title="Edit as a standard Pico program?"
+          description="This removes the Z adapter setup and kit adjustments from this library copy."
+          label="Convert program"
+          onClose={() => setConverting(false)}
+          onConfirm={() => {
+            const { z_pak: _kit, ...copy } = program
+            setConverting(false)
+            onChange(copy)
+          }}
+        />
       )}
     </>
   )

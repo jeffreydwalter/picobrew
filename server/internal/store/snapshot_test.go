@@ -47,6 +47,10 @@ func TestSnapshotKeepsRecordsAndSamplesConsistent(t *testing.T) {
 		if len(before) != 1 || len(after) != 1 || string(before[0]) != string(after[0]) {
 			t.Fatal("export mixed record generations")
 		}
+		var record map[string]int
+		if version, err := snapshot.Get("brew", "one", &record); err != nil || version != 1 || record["generation"] != 1 {
+			t.Fatalf("snapshot get: %v version %d, %v", record, version, err)
+		}
 		samples, err := snapshot.Samples("one")
 		if err != nil || len(samples) != 1 || samples[0].ElapsedMS != 1 {
 			t.Fatalf("snapshot samples: %+v %v", samples, err)
