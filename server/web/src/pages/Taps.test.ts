@@ -1,0 +1,301 @@
+// @vitest-environment jsdom
+import { createElement } from 'react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import type { Brew, Keg, TapList } from '../types'
+import { HubContext, type HubState } from '../context'
+import { KegDialog } from '../components/KegDialog'
+import { canFillKeg } from '../lib/taps'
+import TapBoard from './TapBoard'
+import Taps from './Taps'
+
+const keg = (change: Partial<Keg>): Keg => ({
+  id: 'porter',
+  name: 'Porter',
+  brewery: '',
+  style: '',
+  description: '',
+  abv: null,
+  ibu: null,
+  label: '',
+  state: 'ready',
+  liters: null,
+  filled_on: '',
+  notes: '',
+  tapped_at: null,
+  finished_at: null,
+  created_at: '2026-01-01T00:00:00Z',
+  revision: 1,
+  ...change,
+})
+const list: TapList = {
+  name: 'Garage',
+  taps: 2,
+  guest_board: true,
+  revision: 1,
+  kegs: [
+    keg({ state: 'tapped', tap: 1, revision: 2 }),
+    keg({ id: 'pale', name: 'Pale', description: 'Citrus', notes: 'Private', revision: 4 }),
+    keg({ id: 'young', name: 'Young', state: 'conditioning' }),
+  ],
+}
+const hub = { brews: [], recipes: [], notify: vi.fn() } as unknown as HubState
+const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
+const fetchMock = vi.fn()
+beforeEach(() => {
+  vi.stubGlobal('fetch', fetchMock)
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true
+  }
+})
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  fetchMock.mockReset()
+})
+const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+const open = () => render(createElement(HubContext.Provider, { value: hub }, createElement(Taps)))
+
+it('sends the kegs that were reviewed when changing a tap', async () => {
+  fetchMock.mockImplementation(async () => reply(list))
+  open()
+  const tap = await screen.findByRole('listitem', { name: 'Tap 1' })
+  fireEvent.click(within(tap).getByRole('button', { name: 'Change keg' }))
+  const dialog = screen.getByRole('dialog', { name: 'Change the keg on tap 1' })
+  const next = within(dialog).getByLabelText('Next keg')
+  expect(within(next).queryByRole('option', { name: 'Young' })).toBeNull()
+  fireEvent.change(next, { target: { value: 'pale' } })
+  expect(within(dialog).getByText('Citrus')).toBeTruthy()
+  expect(within(dialog).queryByText('Private')).toBeNull()
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Put on tap' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  const [path, request] = fetchMock.mock.calls.find(([, init]) => init.method === 'PUT')!
+  expect(path).toBe('/api/v1/taps/1')
+  expect(JSON.parse(request.body)).toEqual({
+    keg_id: 'pale',
+    keg_revision: 4,
+    current_keg_id: 'porter',
+    current_keg: 'finished',
+  })
+})
+
+it('keeps the reviewed keg when the list refreshes', async () => {
+  vi.useFakeTimers()
+  fetchMock.mockImplementation(async () => reply(list))
+  open()
+  await advance(0)
+  const tap = screen.getByRole('listitem', { name: 'Tap 1' })
+  fireEvent.click(within(tap).getByRole('button', { name: 'Change keg' }))
+  fireEvent.change(screen.getByLabelText('Next keg'), { target: { value: 'pale' } })
+  const moved = keg({ id: 'pale', name: 'Pale', state: 'tapped', tap: 2, revision: 5 })
+  fetchMock.mockImplementation(async (_, init) =>
+    init?.method === 'PUT'
+      ? reply({ error: { code: 'conflict', message: 'This record changed' } }, 409)
+      : reply({ ...list, kegs: [list.kegs[0], moved] })
+  )
+  await advance(30000)
+  fireEvent.click(screen.getByRole('button', { name: 'Put on tap' }))
+  await advance(0)
+  const [, request] = fetchMock.mock.calls.find(([, init]) => init.method === 'PUT')!
+  expect(JSON.parse(request.body)).toMatchObject({ keg_id: 'pale', keg_revision: 4 })
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(hub.notify).toHaveBeenCalledWith('This record changed', 'error')
+})
+
+it.each([
+  ['Edit Pale', 'Save keg', 'Beer', 'New Pale'],
+  ['Tap settings', 'Save', 'Name on the guest board', 'New name'],
+])('loads the saved values after a conflict in %s', async (button, save, field, value) => {
+  fetchMock.mockImplementation(async () => reply(list))
+  open()
+  fireEvent.click(await screen.findByRole('button', { name: button }))
+  fireEvent.change(screen.getByLabelText(field), { target: { value: 'My edit' } })
+  const [porter, pale] = list.kegs
+  const newer = { ...pale, name: 'New Pale', revision: 5 }
+  const changed = { ...list, name: 'New name', kegs: [porter, newer] }
+  fetchMock.mockImplementation(async (_, init) =>
+    init?.method === 'PUT'
+      ? reply({ error: { code: 'conflict', message: 'This record changed' } }, 409)
+      : reply(changed)
+  )
+  fireEvent.click(screen.getByRole('button', { name: save }))
+  await screen.findByText(
+    field === 'Beer' ? /changed while you were editing/ : 'This record changed'
+  )
+  expect(screen.getByLabelText(field)).toHaveProperty('value', 'My edit')
+  await screen.findByRole('heading', { name: 'New Pale' })
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  fireEvent.click(screen.getByRole('button', { name: button.replace('Pale', 'New Pale') }))
+  expect(screen.getByLabelText(field)).toHaveProperty('value', value)
+})
+
+it.each([
+  ['Edit Pale', 'Save keg'],
+  ['Change keg', 'Put on tap'],
+])('drops a keg removed elsewhere after %s', async (button, save) => {
+  fetchMock.mockImplementation(async () => reply(list))
+  open()
+  fireEvent.click(await screen.findByRole('button', { name: button }))
+  const next = screen.queryByLabelText('Next keg')
+  if (next) fireEvent.change(next, { target: { value: 'pale' } })
+  fetchMock.mockImplementation(async (_, init) =>
+    init?.method === 'PUT'
+      ? reply({ error: { code: 'not_found', message: 'Record not found' } }, 404)
+      : reply({ ...list, kegs: [list.kegs[0]] })
+  )
+  fireEvent.click(screen.getByRole('button', { name: save }))
+  await waitFor(() => expect(screen.queryByRole('heading', { name: 'Pale' })).toBeNull())
+})
+
+it('keeps the form open when a keg from a brew page is rejected', async () => {
+  const onSaved = vi.fn()
+  const brew = { id: 'brew', recipe_name: 'Porter' } as Brew
+  fetchMock.mockImplementation(async () =>
+    reply({ error: { code: 'keg_exists', message: 'This keg was already added' } }, 409)
+  )
+  const dialog = createElement(KegDialog, { brew, onClose: vi.fn(), onSaved })
+  render(createElement(HubContext.Provider, { value: hub }, dialog))
+  fireEvent.change(screen.getByLabelText('Beer'), { target: { value: 'My porter' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save keg' }))
+  await screen.findByText('This keg was already added')
+  expect(screen.getByLabelText('Beer')).toHaveProperty('value', 'My porter')
+  expect(onSaved).not.toHaveBeenCalled()
+})
+
+it('keeps unknown measurements empty when saving a keg', async () => {
+  fetchMock.mockImplementation(async () => reply(list))
+  open()
+  fireEvent.click(await screen.findByRole('button', { name: 'Add a keg' }))
+  fireEvent.change(screen.getByLabelText('Beer'), { target: { value: 'Saison' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save keg' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  const [, request] = fetchMock.mock.calls.find(([, init]) => init.method === 'POST')!
+  expect(JSON.parse(request.body)).toMatchObject({
+    name: 'Saison',
+    state: 'conditioning',
+    abv: null,
+    ibu: null,
+    liters: null,
+    filled_on: '',
+  })
+})
+
+it('keeps the last guest list during a drop and clears it when turned off', async () => {
+  vi.useFakeTimers()
+  const board = {
+    name: 'Garage',
+    demo: false,
+    taps: [
+      { tap: 1, beer: keg({}), tapped_at: null },
+      { tap: 2, beer: null, tapped_at: null },
+    ],
+  }
+  fetchMock.mockImplementation(async () => reply(board))
+  render(createElement(TapBoard))
+  await advance(0)
+  expect(screen.getByRole('heading', { name: 'Porter' })).toBeTruthy()
+  expect(screen.getByRole('heading', { name: 'Empty' })).toBeTruthy()
+  fetchMock.mockRejectedValue(new TypeError('Failed to fetch'))
+  await advance(30000)
+  expect(screen.getByRole('heading', { name: 'Porter' })).toBeTruthy()
+  expect(screen.getByText(/may be out of date/)).toBeTruthy()
+  fetchMock.mockImplementation(async () =>
+    reply({ error: { code: 'guest_board_off', message: 'The guest board is off' } }, 404)
+  )
+  await advance(30000)
+  expect(screen.queryByRole('heading', { name: 'Porter' })).toBeNull()
+  expect(screen.getByText('The guest board is off')).toBeTruthy()
+})
+
+it.each([
+  [{ command: 'brew', model: 'z-series', state: 'completed' }, true],
+  [{ command: 'manual', model: 'zymatic', state: 'ended' }, true],
+  [{ command: 'brew', model: 'z-series', state: 'recording' }, false],
+  [{ command: 'rinse', model: 'z-series', state: 'completed' }, false],
+  [{ command: 'brew', model: 'picoferm', state: 'completed' }, false],
+])('offers a keg only for a finished brew: %o', (brew, expected) => {
+  expect(canFillKeg(brew as Brew)).toBe(expected)
+})
+
+it('follows a different brew until the name is typed', async () => {
+  const brews = [
+    { id: 'a', recipe_id: 'porter', recipe_name: 'Studio Porter' },
+    { id: 'b', recipe_id: 'pale', recipe_name: 'Weekend Pale' },
+  ].map((brew) => ({ ...brew, command: 'brew', model: 'z-series', state: 'completed' }))
+  const recipes = [
+    { id: 'porter', style: 'Robust Porter' },
+    { id: 'pale', style: 'American Pale Ale' },
+  ]
+  fetchMock.mockImplementation(async () => reply(list))
+  const value = { ...hub, brews, recipes } as unknown as HubState
+  render(createElement(HubContext.Provider, { value }, createElement(Taps)))
+  fireEvent.click(await screen.findByRole('button', { name: 'Add a keg' }))
+  const field = (name: string) => screen.getByLabelText(name) as HTMLInputElement
+  const choose = (id: string) => fireEvent.change(field('Brew'), { target: { value: id } })
+  choose('a')
+  choose('b')
+  expect([field('Beer').value, field('Style').value]).toEqual(['Weekend Pale', 'American Pale Ale'])
+  fireEvent.change(field('Beer'), { target: { value: 'Pale for Friday' } })
+  choose('a')
+  expect([field('Beer').value, field('Style').value]).toEqual(['Pale for Friday', 'Robust Porter'])
+})
+
+it('keeps both sets of changes when a keg was saved elsewhere', async () => {
+  fetchMock.mockImplementation(async () => reply(list))
+  open()
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit Pale' }))
+  fireEvent.change(screen.getByLabelText('Beer'), { target: { value: 'My edit' } })
+  fireEvent.change(screen.getByLabelText('Style'), { target: { value: 'Pale ale' } })
+  const moved = keg({
+    id: 'pale',
+    name: 'Pale',
+    style: 'IPA',
+    brewery: 'Brew studio',
+    state: 'tapped',
+    tap: 2,
+    revision: 5,
+  })
+  let conflict = true
+  fetchMock.mockImplementation(async (_, init) => {
+    if (init?.method !== 'PUT') return reply({ ...list, kegs: [list.kegs[0], moved] })
+    if (!conflict) return reply(moved)
+    conflict = false
+    return reply({ error: { code: 'conflict', message: 'This record changed' } }, 409)
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Save keg' }))
+  await screen.findByText(
+    /changed while you were editing.*now on tap.*Saving replaces Style \(now IPA\)\./
+  )
+  expect(screen.getByLabelText('Brewery')).toHaveProperty('value', 'Brew studio')
+  fireEvent.click(screen.getByRole('button', { name: 'Save keg' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  const saves = fetchMock.mock.calls.filter(([, init]) => init.method === 'PUT')
+  expect(JSON.parse(saves[1][1].body)).toMatchObject({
+    name: 'My edit',
+    style: 'Pale ale',
+    brewery: 'Brew studio',
+    state: 'tapped',
+    revision: 5,
+  })
+})
+
+it('repeats the same keg after a lost reply', async () => {
+  fetchMock.mockImplementation(async () => reply(list))
+  open()
+  fireEvent.click(await screen.findByRole('button', { name: 'Add a keg' }))
+  fireEvent.change(screen.getByLabelText('Beer'), { target: { value: 'Saison' } })
+  fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save keg' }))
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Save keg' })).toHaveProperty('disabled', false)
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Save keg' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  const ids = fetchMock.mock.calls
+    .filter(([, init]) => init.method === 'POST')
+    .map(([, init]) => JSON.parse(init.body).id)
+  expect(ids).toHaveLength(2)
+  expect(ids[0]).toMatch(/^[0-9a-f]{32}$/)
+  expect(ids[1]).toBe(ids[0])
+})

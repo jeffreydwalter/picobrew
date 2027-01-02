@@ -332,6 +332,40 @@ export interface Conditioning {
     completed_at?: string
   }[]
 }
+export interface KegBeer {
+  name: string
+  brewery: string
+  style: string
+  description: string
+  abv: number | null
+  ibu: number | null
+}
+export interface Keg extends KegBeer {
+  id: string
+  label: string
+  state: 'conditioning' | 'ready' | 'tapped' | 'finished'
+  liters: number | null
+  filled_on: string
+  notes: string
+  brew_id?: string
+  tap?: number
+  tapped_at: string | null
+  finished_at: string | null
+  created_at: string
+  revision: number
+}
+export interface TapList {
+  name: string
+  taps: number
+  guest_board: boolean
+  revision: number
+  kegs: Keg[]
+}
+export interface TapBoard {
+  name: string
+  demo: boolean
+  taps: { tap: number; beer: KegBeer | null; tapped_at: string | null }[]
+}
 export interface Brew {
   group_id?: string
   group_name?: string
