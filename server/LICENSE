@@ -1,21 +1,77 @@
-MIT License
+PicoBrew Hub Source-Available License
 
-Copyright (c) 2026 PicoBrew Hub contributors
+Copyright (c) 2026 Jeffrey Walter and PicoBrew Hub contributors
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Scope
+-----
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+This license applies only to original Hub application contributions identified
+in ../LICENSES.md that the respective copyright holders may license. It does not
+replace licenses, notices, or rights attached to dependencies, catalog records,
+recipes, artwork, manuals, or other third-party material.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+Definitions
+-----------
+
+"Licensed Material" means the portions of the PicoBrew Hub covered by this
+license.
+
+"Noncommercial Use" means use by an individual or organization that is not
+primarily for commercial advantage or private monetary compensation and does
+not directly or indirectly produce revenue, fee income, or financial benefit.
+Personal, educational, research, hobby, and internal evaluation uses are
+Noncommercial Uses. Hosting or distributing the Licensed Material for others,
+including in exchange for a subscription, service fee, or other consideration,
+is Commercial Use.
+
+"Commercial Use" means any use that is not Noncommercial Use, including use in
+a product or service offered for sale or fee, use to support paid operations,
+use by a commercial organization as part of its business, or resale or
+distribution of the Licensed Material for commercial advantage.
+
+Noncommercial grant
+--------------------
+
+The copyright holders grant you a nonexclusive, worldwide, royalty-free,
+revocable license to use, reproduce, prepare derivative works of, and distribute
+Licensed Material for Noncommercial Use, provided that you include this license
+and the applicable copyright notice in all copies or substantial portions of
+the Licensed Material.
+
+Commercial license
+------------------
+
+Commercial Use is not licensed by this document. Before Commercial Use, you
+must obtain a separate written commercial license agreement from Jeffrey Walter
+that specifies the royalty or other payment terms and the permitted scope. The
+commercial license is separate from and does not change this Noncommercial
+grant.
+
+Restrictions and termination
+----------------------------
+
+You may not use any trade name or trademark of the copyright holders to endorse
+or promote derived work without separate written permission. Your rights under
+this license terminate automatically if you violate its terms. Upon termination,
+you must cease use and distribution of the Licensed Material and must preserve
+third-party notices when retaining copies.
+
+Contributions
+-------------
+
+The availability of source code does not transfer ownership of copyright.
+Contributors retain rights in their own contributions. By submitting a
+contribution, a contributor represents that it has the right to license that
+contribution and grants the project owner permission to distribute it under
+this license or a separately negotiated commercial license.
+
+Disclaimers
+-----------
+
+THE LICENSED MATERIAL IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO
+EVENT WILL THE COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER
+LIABILITY ARISING FROM OR RELATED TO THE LICENSED MATERIAL, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.

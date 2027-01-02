@@ -1,5 +1,7 @@
 # PicoBrew Hub
 
+The original Hub application code is licensed under the [PicoBrew Hub Source-Available License](LICENSE). Noncommercial use is royalty-free; Commercial Use requires a separate written agreement with Jeffrey Walter specifying the royalty terms. Third-party dependencies and bundled content retain their own licenses and notices.
+
 The Hub runs on your computer or Raspberry Pi and serves a browser interface for machine controls, recipes, and brew history. For first-time setup, machine compatibility, and your first brew, start with the [PicoBrew owner guide](../README.md).
 
 Custom Pico S, Pro, C, generic Z-series, PicoStill, and PicoFerm firmware reports its controls and sensors to the Hub. Custom Zymatic firmware offers a wired interface whose capabilities depend on the installed build. On factory firmware, Pico S, Pro and C can fetch recipes and report sessions to the Hub. A stock Z on 0.0.116 or 0.0.119 can fetch its recipe menu when its factory service requests reach the Hub. The 0.0.119 Program Maker also provides local state and accepts a single working recipe for dial start. A stock Zymatic 1.1.14 fetches recipes and reports sessions over its original LAN protocol. [Connect a stock brewer](docs/stock-brewers.md) · [Feature coverage](docs/coverage.md) · [Stock Zymatic setup](docs/stock-zymatic.md)
