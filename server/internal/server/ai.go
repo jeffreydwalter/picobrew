@@ -177,7 +177,7 @@ func (s *Server) aiContext(input ai.Request) (map[string]any, error) {
 		data["catalog_reference"] = item.Summary
 		data["source_warnings"] = item.Warnings
 		if item.Recipe != nil {
-			data["recipe"] = item.Recipe
+			data["recipe"] = *item.Recipe
 		} else if item.NativeProgram != nil {
 			data["native_program"] = item.NativeProgram
 		} else {
@@ -238,51 +238,54 @@ func (s *Server) performAI(ctx context.Context, cfg ai.Config, key string, input
 	if err != nil {
 		return result, err
 	}
-	if len(result.Recipe) > 0 {
-		profiles, _ := data["available_profiles"].([]domain.Profile)
-		machine, _ := data["device"].(domain.DeviceView)
-		if err := validateGeneratedRecipe(result.Recipe, machine.Model, profiles); err != nil {
-			return ai.Result{}, fmt.Errorf("generated recipe failed validation: %w", err)
-		}
-	}
-	return addStartingWater(result, data)
-}
-
-// Models often leave out the starting keg water or give too little of it.
-func addStartingWater(result ai.Result, data map[string]any) (ai.Result, error) {
 	if len(result.Recipe) == 0 {
 		return result, nil
 	}
+	if value := strings.TrimSpace(string(result.Recipe)); value == "" || value[0] != '{' {
+		return ai.Result{}, errors.New("generated recipe failed validation: expected one recipe object")
+	}
 	recipes, err := recipe.Import(result.Recipe, "json")
 	if err != nil {
-		return ai.Result{}, err
+		return ai.Result{}, fmt.Errorf("generated recipe failed validation: %w", err)
 	}
-	model := recipes[0].SourceModel
-	if device, ok := data["device"].(domain.DeviceView); ok {
-		model = device.Model
+	draft := recipes[0]
+	machine, _ := data["device"].(domain.DeviceView)
+	target := machine.Model
+	if target == "" {
+		target = draft.SourceModel
 	}
-	draft, note := recipe.FillStartingWater(recipes[0], model)
-	if result.Recipe, err = json.Marshal(draft); err != nil {
-		return ai.Result{}, err
+	profiles, _ := data["available_profiles"].([]domain.Profile)
+	if err := validateGeneratedRecipe(draft, target, profiles); err != nil {
+		return ai.Result{}, fmt.Errorf("generated recipe failed validation: %w", err)
 	}
-	if note != "" {
-		result.Limitations = append(result.Limitations, note)
+	var reference *domain.Recipe
+	if source, ok := data["recipe"].(domain.Recipe); ok {
+		reference = &source
 	}
-	return result, nil
+	if err := validateWaterEvidence(result.StartingWater, draft, input.Prompt, reference); err != nil {
+		return ai.Result{}, fmt.Errorf("generated recipe starting water: %w", err)
+	}
+	note, err := recipe.ValidateGeneratedWater(draft, target, result.StartingWater, reference)
+	if err != nil {
+		return ai.Result{}, fmt.Errorf("generated recipe starting water: %w", err)
+	}
+	// Show exactly what was verified at review time and keep the same
+	// calculation with this recipe when it is saved or shared.
+	result.Limitations = append(result.Limitations, note)
+	if !strings.Contains(draft.Notes, note) {
+		draft.Notes = strings.TrimSpace(strings.TrimSpace(draft.Notes) + "\n\n" + note)
+	}
+	if err := s.validateLibraryRecipe(draft); err != nil {
+		return ai.Result{}, fmt.Errorf("generated recipe cannot be saved: %w", err)
+	}
+	result.Recipe, err = json.Marshal(draft)
+	return result, err
 }
 
 // Only return ingredient drafts that the same compiler used by Send can turn
 // into a supported brewing program. Device commands and native programs are
 // outside the recipe assistant's output format.
-func validateGeneratedRecipe(raw json.RawMessage, target string, profiles []domain.Profile) error {
-	if value := strings.TrimSpace(string(raw)); value == "" || value[0] != '{' {
-		return errors.New("expected one recipe object")
-	}
-	recipes, err := recipe.Import(raw, "json")
-	if err != nil {
-		return err
-	}
-	draft := recipes[0]
+func validateGeneratedRecipe(draft domain.Recipe, target string, profiles []domain.Profile) error {
 	if recipe.IsNative(draft) {
 		return errors.New("expected an ingredient recipe")
 	}
@@ -296,9 +299,6 @@ func validateGeneratedRecipe(raw json.RawMessage, target string, profiles []doma
 	}
 	if !grist || !boiled || (!yeast && strings.TrimSpace(recipe.SourceYeast(draft)) == "") {
 		return errors.New("include fermentables, a named yeast and a timed, heated boil")
-	}
-	if target == "" {
-		target = draft.SourceModel
 	}
 	if len(profiles) == 0 {
 		profiles = recipe.Profiles()

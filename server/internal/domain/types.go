@@ -475,6 +475,15 @@ type BrewDetail struct {
 	AIAdvice []AIAdvice `json:"ai_advice,omitempty"`
 }
 
+// StartingWaterBasis describes the evidence submitted with a generated recipe.
+// The Hub verifies it before recording the calculation in the recipe notes.
+type StartingWaterBasis struct {
+	Basis            string   `json:"basis"`
+	AbsorptionLPerKG *float64 `json:"absorption_l_per_kg,omitempty"`
+	EquipmentLossL   *float64 `json:"equipment_loss_l,omitempty"`
+	SourceQuote      string   `json:"source_quote,omitempty"`
+}
+
 type AIAdvice struct {
 	ID          string          `json:"id"`
 	CreatedAt   time.Time       `json:"created_at"`
