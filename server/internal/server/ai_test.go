@@ -12,6 +12,7 @@ import (
 
 	"github.com/jeffreydwalter/picobrew-pico-pro-firmware/server/internal/ai"
 	"github.com/jeffreydwalter/picobrew-pico-pro-firmware/server/internal/device"
+	"github.com/jeffreydwalter/picobrew-pico-pro-firmware/server/internal/domain"
 )
 
 func TestAIMonitorIsOptInBoundedAndStoresAdvice(t *testing.T) {
@@ -109,6 +110,32 @@ func TestInvalidAIRecipeIsNeverSaved(t *testing.T) {
 	records, err := s.db.List("recipe")
 	if err != nil || len(records) != 0 {
 		t.Fatal("AI wrote an unreviewed recipe", err)
+	}
+}
+
+func TestAIRecipeIncludesStartingWater(t *testing.T) {
+	s, h, c := newTestServer(t)
+	csrf := signIn(t, c, h.URL)
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": `{"text":"Hazy","recipe":{"name":"Hazy IPA","batch_liters":9.4635,"efficiency":70,"source_yeast":"Verdant IPA","ingredients":[{"name":"Pale malt","kind":"fermentable","amount":2.8,"unit":"kg"},{"name":"Citra","kind":"hop","use":"boil","minutes":10,"amount":15,"unit":"g"}],"steps":[{"name":"Mash","kind":"mash","target_c":67,"minutes":60},{"name":"Boil","kind":"boil","target_c":97,"minutes":60}]}}`}}}})
+	}))
+	defer provider.Close()
+	s.aiClient = ai.New()
+	s.aiClient.OpenAIURL = provider.URL
+	if status, p := request(t, c, "PUT", h.URL+"/api/v1/ai/settings", csrf, map[string]any{"provider": "openai", "model": "m", "api_key": "test-ai-key", "enabled": true}, nil); status != 200 {
+		t.Fatal(status, string(p))
+	}
+	status, p := request(t, c, "POST", h.URL+"/api/v1/ai/assist", csrf, map[string]string{"mode": "recipe", "prompt": "A hazy IPA"}, nil)
+	var result struct {
+		Recipe      domain.Recipe `json:"recipe"`
+		Limitations []string      `json:"limitations"`
+	}
+	if err := json.Unmarshal(p, &result); err != nil || status != 200 {
+		t.Fatalf("assist: %d %s", status, p)
+	}
+	water := result.Recipe.Ingredients[len(result.Recipe.Ingredients)-1]
+	if water.Kind != "water" || water.Use != "starting keg" || water.Amount != 12.7 || !strings.Contains(strings.Join(result.Limitations, " "), "water is an estimate") {
+		t.Fatalf("water = %+v; notes = %v", water, result.Limitations)
 	}
 }
 
