@@ -4,7 +4,7 @@ import { MeasureChoice, QuantityField, useRecipeQuantity } from './RecipeMeasure
 import { BeerCrafter, ReferenceLists } from './BeerCrafter'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, Plus, Save, SlidersHorizontal, Trash2 } from 'lucide-react'
-import { useHub } from '../context'
+import { useHub, useUnsavedWarning } from '../context'
 import type { Recipe, Unit } from '../types'
 import {
   grainOverLimit,
@@ -171,6 +171,10 @@ export function RecipeWizard({
   const [problem, setProblem] = useState('')
   const heading = useRef<HTMLHeadingElement>(null)
   const entered = useRef(false)
+  const confirmLeave = useUnsavedWarning(
+    'Leave this recipe without saving your changes?',
+    () => entered.current
+  )
   function patch(values: Partial<GuidedDraft>) {
     entered.current = true
     if (profile && !selected) setSelected(profile.id)
@@ -242,8 +246,7 @@ export function RecipeWizard({
       <PageTitle
         title="Create a recipe"
         back={() => {
-          if (!entered.current || window.confirm('Leave this recipe without saving your changes?'))
-            back()
+          if (confirmLeave()) back()
         }}
         actions={
           <Button variant="secondary" disabled={busy} onClick={openAdvanced}>
