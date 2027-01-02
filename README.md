@@ -109,3 +109,7 @@ To brew together, open **Brewery → Group machines** and choose the individual 
 - [Firmware by machine](firmware/README.md) · [Build and verify firmware](docs/platforms.md) · [Firmware updates and recovery](server/docs/firmware-packages.md)
 - [Recipe catalog and original records](server/docs/community-catalog.md) · [Brewer capacities and scaling](server/docs/equipment-profiles.md)
 - [Source provenance](docs/consolidation.md) · [Licenses and third-party notices](LICENSES.md)
+
+## Licensing
+
+The repository's original PicoBrew project contributions use the [PicoBrew Project Source-Available License](LICENSE). Noncommercial use is royalty-free. Commercial use of those contributions or derivative works requires a separate written, royalty-bearing agreement with Jeffrey Walter, even when the original material is not sold or distributed separately. OEM, upstream, dependency, recipe, catalog, and artwork material keeps its own license or notice.
