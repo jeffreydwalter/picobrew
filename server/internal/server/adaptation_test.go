@@ -248,7 +248,7 @@ func TestGeneratedRecipesUseTheSameProgramChecksAsSend(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = validateGeneratedRecipe(b, target, nil); (err == nil) != wantOK {
+		if _, err = validateGeneratedRecipe(b, target, nil); (err == nil) != wantOK {
 			t.Fatalf("target %s: %v", target, err)
 		}
 	}

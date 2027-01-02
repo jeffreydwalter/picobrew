@@ -70,7 +70,8 @@ export function AISettingsForm() {
   }, [])
 
   const loadModels = useCallback(
-    async (provider: string, mode: AIAuthMode, apiKey = '') => {
+    async (provider: string, mode: AIAuthMode, apiKey = '', baseURL = '') => {
+      const local = provider === 'local'
       cancelModels()
       const sequence = modelRequest.current.sequence
       const controller = new AbortController()
@@ -80,13 +81,21 @@ export function AISettingsForm() {
       setModelsError('')
       try {
         const result = await api<AIModels>(
-          apiKey
+          apiKey || local
             ? '/ai/models'
             : `/ai/models?provider=${encodeURIComponent(provider)}&auth_mode=${mode}`,
           {
             signal: controller.signal,
-            ...(apiKey
-              ? { method: 'POST', body: { provider, auth_mode: mode, api_key: apiKey } }
+            ...(apiKey || local
+              ? {
+                  method: 'POST',
+                  body: {
+                    provider,
+                    auth_mode: mode,
+                    ...(apiKey ? { api_key: apiKey } : {}),
+                    ...(local ? { base_url: baseURL } : {}),
+                  },
+                }
               : {}),
           }
         )
@@ -95,7 +104,7 @@ export function AISettingsForm() {
           throw new Error('The provider returned an unexpected model list.')
         setModels(result.models)
         setModelsState('ready')
-        if (mode === 'api_key' && !apiKey) {
+        if (mode === 'api_key' && !apiKey && !local) {
           savedKeys.current[provider] = true
           setForm((value) =>
             value.provider === provider && authMode(value.auth_mode) === mode
@@ -120,6 +129,7 @@ export function AISettingsForm() {
           if (
             mode === 'api_key' &&
             !apiKey &&
+            !local &&
             error instanceof APIError &&
             error.code === 'ai_provider'
           ) {
@@ -234,7 +244,9 @@ export function AISettingsForm() {
     setAuthorizationURL('')
     setCallback('')
     if (saved.auth_mode === 'subscription') void connectSubscription(saved.provider)
-    else if (saved.key_configured) void loadModels(saved.provider, 'api_key')
+    else if (saved.provider === 'local') {
+      if (saved.base_url) void loadModels('local', 'api_key', '', saved.base_url)
+    } else if (saved.key_configured) void loadModels(saved.provider, 'api_key')
   }, [resource.data, cancelModels, cancelSubscription, loadModels, connectSubscription])
 
   useEffect(() => {
@@ -291,7 +303,17 @@ export function AISettingsForm() {
     setAuthorizationURL('')
     setCallback('')
     if (mode === 'subscription') void connectSubscription(provider)
-    else void loadModels(provider, 'api_key')
+    else if (provider !== 'local') void loadModels(provider, 'api_key')
+    else if (form.base_url) void loadModels(provider, 'api_key', '', form.base_url)
+  }
+
+  function changeAddress(value: string) {
+    cancelModels()
+    setForm({ ...form, base_url: value })
+    setModels([])
+    setModelsState('idle')
+    setModelsError('')
+    setError('')
   }
 
   function changeKey(value: string) {
@@ -317,6 +339,7 @@ export function AISettingsForm() {
           model: form.model.trim(),
           enabled: form.enabled,
           ...(mode === 'api_key' && key ? { api_key: key } : {}),
+          ...(form.provider === 'local' ? { base_url: (form.base_url || '').trim() } : {}),
         },
       })
       setKey('')
@@ -334,11 +357,20 @@ export function AISettingsForm() {
   const mode = authMode(form.auth_mode)
   const subscriptionMode = mode === 'subscription'
   const claudeSubscription = subscriptionMode && form.provider === 'anthropic'
+  const local = form.provider === 'local'
+  // A key for a local server belongs to the address it was saved with.
+  const keySaved = local
+    ? resource.data?.provider === 'local' &&
+      resource.data.key_configured &&
+      resource.data.base_url === form.base_url?.trim()
+    : form.key_configured
   const loadingModels = modelsState === 'loading'
   const currentNotListed = form.model && !models.some((model) => model.id === form.model)
   const canLoadModels = subscriptionMode
     ? Boolean(subscription?.authenticated)
-    : Boolean(key || form.key_configured)
+    : local
+      ? Boolean(form.base_url?.trim())
+      : Boolean(key || form.key_configured)
   return (
     <form onSubmit={save}>
       <label className="check-field">
@@ -356,15 +388,36 @@ export function AISettingsForm() {
           disabled={busy}
           onChange={(event) => {
             const provider = event.target.value
-            chooseConnection(provider, provider === 'gemini' ? 'api_key' : mode)
+            chooseConnection(
+              provider,
+              provider === 'gemini' || provider === 'local' ? 'api_key' : mode
+            )
           }}
         >
           <option value="openai">OpenAI / ChatGPT</option>
           <option value="anthropic">Anthropic / Claude</option>
           <option value="gemini">Google / Gemini</option>
+          <option value="local">Local or compatible server</option>
         </select>
       </Field>
-      {form.provider !== 'gemini' && (
+      {local && (
+        <Field
+          label="Server address"
+          hint="Enter an address the computer running the Hub can reach, usually ending in /v1. If the Hub runs on a Pi or in a container, localhost means that Pi or container, not this device."
+        >
+          <input
+            type="url"
+            value={form.base_url || ''}
+            required={form.enabled}
+            disabled={busy}
+            maxLength={512}
+            autoComplete="off"
+            onChange={(event) => changeAddress(event.target.value)}
+            placeholder="http://192.168.1.20:11434/v1"
+          />
+        </Field>
+      )}
+      {form.provider !== 'gemini' && !local && (
         <Field label="Connection method">
           <select
             value={mode}
@@ -495,23 +548,27 @@ export function AISettingsForm() {
         </section>
       ) : (
         <Field
-          label="Provider API key"
+          label={local ? 'API key (optional)' : 'Provider API key'}
           hint={
-            form.key_configured
-              ? 'A key is saved for this provider. Leave this blank to keep it. Uses provider API billing.'
-              : form.provider === 'gemini'
-                ? 'Enter a key from Google AI Studio. Your Gemini API plan and quotas apply.'
-                : 'Enter an API key from this provider. Uses provider API billing and any eligible account credits.'
+            local
+              ? keySaved
+                ? 'A key is saved for this server. Leave this blank to keep it.'
+                : 'Leave this blank if your server has no key, or to keep one already saved for this address.'
+              : form.key_configured
+                ? 'A key is saved for this provider. Leave this blank to keep it. Uses provider API billing.'
+                : form.provider === 'gemini'
+                  ? 'Enter a key from Google AI Studio. Your Gemini API plan and quotas apply.'
+                  : 'Enter an API key from this provider. Uses provider API billing and any eligible account credits.'
           }
         >
           <input
             type="password"
             autoComplete="new-password"
-            required={form.enabled && !form.key_configured}
+            required={form.enabled && !form.key_configured && !local}
             disabled={busy}
             value={key}
             onChange={(event) => changeKey(event.target.value)}
-            placeholder={form.key_configured ? '•••••••• · key configured' : ''}
+            placeholder={keySaved ? '•••••••• · key configured' : ''}
           />
         </Field>
       )}
@@ -520,12 +577,19 @@ export function AISettingsForm() {
           type="button"
           variant="secondary"
           disabled={busy || subscriptionBusy || loadingModels || !canLoadModels}
-          onClick={() => void loadModels(form.provider, mode, subscriptionMode ? '' : key)}
+          onClick={() =>
+            void loadModels(
+              form.provider,
+              mode,
+              subscriptionMode ? '' : key,
+              (form.base_url || '').trim()
+            )
+          }
         >
           <RefreshCw size={15} className={loadingModels ? 'spin' : ''} />
           {loadingModels
             ? 'Loading models…'
-            : !subscriptionMode && (key || !form.key_configured)
+            : (local ? modelsState !== 'ready' : !subscriptionMode && (key || !form.key_configured))
               ? 'Connect and load models'
               : 'Refresh models'}
         </Button>
@@ -540,8 +604,12 @@ export function AISettingsForm() {
               ? claudeSubscription
                 ? 'Connected. Choose a Claude Code model alias; model availability depends on your plan.'
                 : `Connected. ${models.length} model${models.length === 1 ? '' : 's'} available. Choose a model and save your settings.`
-              : 'Connected, but no models were returned. Check your account permissions or enter a model ID manually.'
-            : 'Connect your provider to load its models. You can also enter a model ID manually.'}
+              : local
+                ? 'Connected, but this server has no models. Install one on the server, then refresh models.'
+                : 'Connected, but no models were returned. Check your account permissions or enter a model ID manually.'
+            : local
+              ? 'Connect your server to load its models. You can also enter a model ID manually.'
+              : 'Connect your provider to load its models. You can also enter a model ID manually.'}
       </p>
       <ErrorBanner message={modelsError} />
       <Field
@@ -551,7 +619,9 @@ export function AISettingsForm() {
             ? 'These are official Claude Code aliases, not a list of your account entitlements. Default uses your account’s default model.'
             : subscriptionMode
               ? 'Choose a model available through your connected ChatGPT account.'
-              : 'Choose a model that supports the provider’s chat API. The available list comes from your provider account.'
+              : local
+                ? 'Choose a chat model installed on your server. Larger models can take over a minute to answer.'
+                : 'Choose a model that supports the provider’s chat API. The available list comes from your provider account.'
         }
       >
         {manualModel ? (
@@ -596,9 +666,9 @@ export function AISettingsForm() {
         <a href="#/overview">Open your machines</a> to choose a brew to monitor.
       </p>
       <p className="help-text">
-        Selected recipes and readings are sent to your chosen provider. Suggestions are advisory;
-        the assistant cannot start a machine or change its outputs. You review recipe drafts and
-        send changes yourself.
+        Selected recipes and readings are sent to {local ? 'this server' : 'your chosen provider'}.
+        Suggestions are advisory; the assistant cannot start a machine or change its outputs. You
+        review recipe drafts and send changes yourself.
       </p>
       <ErrorBanner message={error || resource.error} />
       <Button type="submit" disabled={busy || subscriptionBusy || loadingModels}>

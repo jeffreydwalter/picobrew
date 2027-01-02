@@ -1,0 +1,94 @@
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { test, expect } from '@playwright/test'
+
+for (const viewport of [
+  { name: 'desktop', width: 1280, height: 900 },
+  { name: 'mobile', width: 390, height: 844 },
+]) {
+  test(`a local model server drafts a recipe without a key on ${viewport.name}`, async ({
+    page,
+    request,
+  }) => {
+    expect((await (await request.get('/api/v1/auth/session')).json()).demo).toBe(true)
+    const keys: (string | undefined)[] = []
+    const server = createServer((incoming, response) => {
+      keys.push(incoming.headers.authorization)
+      response.setHeader('Content-Type', 'application/json')
+      if (incoming.url === '/v1/models')
+        return response.end(JSON.stringify({ object: 'list', data: [{ id: 'small:4b' }] }))
+      response.end(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                content: JSON.stringify({
+                  text: 'A simple pale ale from your own server.',
+                  recipe: {
+                    name: 'Local pale ale',
+                    batch_liters: 9.4635,
+                    efficiency: 70,
+                    ingredients: [
+                      { name: 'Pale malt', kind: 'fermentable', amount: 2, unit: 'kg' },
+                      {
+                        name: 'Cascade',
+                        kind: 'hop',
+                        amount: 20,
+                        unit: 'g',
+                        use: 'boil',
+                        minutes: 60,
+                      },
+                      { name: 'Ale yeast', kind: 'yeast', amount: 1, unit: 'count' },
+                    ],
+                    steps: [
+                      { name: 'Mash', kind: 'mash', target_c: 66, minutes: 60 },
+                      { name: 'Boil', kind: 'boil', target_c: 97, minutes: 60 },
+                    ],
+                  },
+                }),
+              },
+            },
+          ],
+        })
+      )
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const address = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    const headers = { 'X-CSRF-Token': 'demo' }
+    try {
+      await page.setViewportSize(viewport)
+      await page.goto('/#/settings')
+      await page.getByLabel('Provider', { exact: true }).selectOption('local')
+      await page.getByLabel('Server address').fill(address)
+      await page.getByRole('button', { name: 'Connect and load models' }).click()
+      await page.getByLabel('Model', { exact: true }).selectOption('small:4b')
+      await page.getByLabel('Enable the brew assistant').check()
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+      ).toBe(true)
+      await page.screenshot({
+        path: test.info().outputPath(`local-server-${viewport.name}.png`),
+        fullPage: true,
+      })
+      await page.getByRole('button', { name: 'Save assistant settings' }).click()
+      await expect(page.getByLabel('Server address')).toHaveValue(`${address}/v1`)
+      await page.reload()
+      await expect(page.getByLabel('Server address')).toHaveValue(`${address}/v1`)
+      await expect(page.getByLabel('Model', { exact: true })).toHaveValue('small:4b')
+
+      // The draft leaves out fields that the editor reads.
+      await page.goto('/#/recipes/create-with-ai')
+      await page.getByLabel('What would you like to explore?').fill('Draft a simple pale ale.')
+      await page.getByRole('button', { name: 'Ask the assistant' }).click()
+      await page.getByRole('button', { name: 'Review in recipe editor' }).click()
+      await expect(page.getByLabel('Recipe name')).toHaveValue('Local pale ale')
+      await expect(page.locator('main')).toContainText('120 min')
+      await expect(page.locator('main')).not.toContainText('NaN')
+      expect(keys.every((key) => key === undefined)).toBe(true)
+    } finally {
+      await request.put('/api/v1/ai/settings', { headers, data: { provider: 'openai' } })
+      server.close()
+    }
+  })
+}

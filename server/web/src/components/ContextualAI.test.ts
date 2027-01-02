@@ -87,17 +87,17 @@ afterEach(() => {
 
 describe('contextual AI workflow', () => {
   it.each(
-    (['openai', 'anthropic'] as const).flatMap((provider) =>
+    (['openai', 'anthropic', 'local'] as const).flatMap((provider) =>
       (['recipe', 'live', 'analysis'] as const).map((mode) => ({ provider, mode }))
     )
   )(
-    'uses a saved $provider subscription for $mode without an API key',
+    'uses a saved $provider connection for $mode without an API key',
     async ({ provider, mode }) => {
       fetchMock.mockImplementation(async (url) => {
         if (String(url).endsWith('/ai/settings'))
           return json({
             enabled: true,
-            auth_mode: 'subscription',
+            auth_mode: provider === 'local' ? 'api_key' : 'subscription',
             key_configured: false,
             provider,
             model: 'subscription-model',
@@ -179,7 +179,11 @@ describe('contextual AI workflow', () => {
     const user = userEvent.setup()
     mount(createElement(AIWorkbench, { mode: 'recipe' }))
     await screen.findByText('Not configured')
-    expect(await screen.findByText(/Choose OpenAI, Anthropic, or Google Gemini in Settings/)).toBeTruthy()
+    expect(
+      await screen.findByText(
+        /Choose OpenAI, Anthropic, Google Gemini, or your own model server in Settings/
+      )
+    ).toBeTruthy()
     await user.type(screen.getByLabelText('What would you like to explore?'), 'Make a recipe')
     expect(
       (screen.getByRole('button', { name: 'Ask the assistant' }) as HTMLButtonElement).disabled

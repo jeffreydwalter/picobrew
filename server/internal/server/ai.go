@@ -47,7 +47,7 @@ func (s *Server) aiSettings(w http.ResponseWriter, r *http.Request) {
 		in.Model = strings.TrimSpace(in.Model)
 		in.AuthMode = ai.NormalizeAuthMode(in.AuthMode)
 		if !validAIProvider(in.Provider) {
-			s.fail(w, 400, "provider", "Choose OpenAI, Anthropic, or Google Gemini")
+			s.fail(w, 400, "provider", "Choose OpenAI, Anthropic, Google Gemini, or a local or compatible server")
 			return
 		}
 		if !validAIAuthMode(in.Provider, in.AuthMode) {
@@ -57,6 +57,18 @@ func (s *Server) aiSettings(w http.ResponseWriter, r *http.Request) {
 		if in.Provider == "gemini" && in.Model != "" && !ai.ValidGeminiModelID(in.Model) {
 			s.fail(w, 400, "model", "Choose a Gemini model or enter its model ID")
 			return
+		}
+		local := in.Provider == ai.ProviderLocal
+		if !local {
+			// Keep the server address for switching back to it.
+			in.BaseURL = cfg.BaseURL
+		} else if in.BaseURL != "" || in.Enabled {
+			base, err := ai.LocalURL(in.BaseURL)
+			if err != nil {
+				s.fail(w, 400, "base_url", safeMessage(err.Error()))
+				return
+			}
+			in.BaseURL = base
 		}
 		if len(in.Model) > 512 || invalidProviderKey(in.APIKey) {
 			s.fail(w, 400, "config", "Invalid model or API key")
@@ -80,8 +92,18 @@ func (s *Server) aiSettings(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		} else {
+			if local && in.Enabled && in.Model == "" {
+				s.fail(w, 400, "config", "Choose a model before enabling AI")
+				return
+			}
 			key := in.APIKey
-			if key == "" {
+			if local && key == "" && in.BaseURL != cfg.BaseURL {
+				// A saved key belongs to the server it was entered for.
+				if err := s.db.DeleteSecret("ai:" + in.Provider); err != nil {
+					s.internal(w, err)
+					return
+				}
+			} else if key == "" {
 				var err error
 				key, err = s.readSecret("ai:" + in.Provider)
 				if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -90,7 +112,7 @@ func (s *Server) aiSettings(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			in.KeyConfigured = key != ""
-			if in.Enabled && (!in.KeyConfigured || in.Model == "") {
+			if !local && in.Enabled && (!in.KeyConfigured || in.Model == "") {
 				s.fail(w, 400, "config", "Set an API key and model before enabling AI")
 				return
 			}
@@ -118,7 +140,7 @@ func (s *Server) aiSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func validAIProvider(provider string) bool {
-	return provider == "gemini" || aiSubscriptionProvider(provider)
+	return provider == "gemini" || provider == ai.ProviderLocal || aiSubscriptionProvider(provider)
 }
 
 func aiSubscriptionProvider(provider string) bool {
@@ -147,6 +169,9 @@ func (s *Server) aiConfiguration() (ai.Config, string, error) {
 		return cfg, "", nil
 	}
 	key, err := s.readSecret("ai:" + cfg.Provider)
+	if cfg.Provider == ai.ProviderLocal && (err == nil || errors.Is(err, store.ErrNotFound)) {
+		return cfg, key, nil
+	}
 	if err != nil || key == "" {
 		return cfg, "", errors.New("enable AI with a provider API key and model in Settings first")
 	}
@@ -200,14 +225,8 @@ func (s *Server) aiContext(input ai.Request) (map[string]any, error) {
 		// as if it were measured telemetry for another analysis.
 		v.AIAdvice = nil
 		if len(v.Samples) > 600 {
-			stride := (len(v.Samples) + 598) / 599
-			reduced := make([]domain.Sample, 0, 600)
-			for i := 0; i < len(v.Samples)-1; i += stride {
-				reduced = append(reduced, v.Samples[i])
-			}
-			reduced = append(reduced, v.Samples[len(v.Samples)-1])
-			v.Samples = reduced
-			data["sampling_note"] = "Time-series context was downsampled; full-fidelity export remains available."
+			v.Samples = downsample(v.Samples, 600)
+			data["sampling_note"] = samplingNote
 		}
 		data["brew"] = v
 	}
@@ -227,9 +246,28 @@ func (s *Server) aiContext(input ai.Request) (map[string]any, error) {
 	return data, nil
 }
 
+const samplingNote = "Time-series context was downsampled; full-fidelity export remains available."
+
+// downsample keeps evenly spaced samples and always the last one.
+func downsample(samples []domain.Sample, limit int) []domain.Sample {
+	stride := (len(samples) + limit - 2) / (limit - 1)
+	reduced := make([]domain.Sample, 0, limit)
+	for i := 0; i < len(samples)-1; i += stride {
+		reduced = append(reduced, samples[i])
+	}
+	return append(reduced, samples[len(samples)-1])
+}
+
+// A full brew is about 60,000 tokens. Local models often read 32,000 or fewer.
+const localSampleLimit = 120
+
 func (s *Server) performAI(ctx context.Context, cfg ai.Config, key string, input ai.Request, data map[string]any) (ai.Result, error) {
 	var result ai.Result
 	var err error
+	if brew, ok := data["brew"].(domain.BrewDetail); ok && cfg.Provider == ai.ProviderLocal && len(brew.Samples) > localSampleLimit {
+		brew.Samples = downsample(brew.Samples, localSampleLimit)
+		data["brew"], data["sampling_note"] = brew, samplingNote
+	}
 	if ai.NormalizeAuthMode(cfg.AuthMode) == ai.AuthSubscription && cfg.Provider == "openai" {
 		result, err = s.performChatGPT(ctx, cfg, input, data)
 	} else {
@@ -241,8 +279,13 @@ func (s *Server) performAI(ctx context.Context, cfg ai.Config, key string, input
 	if len(result.Recipe) > 0 {
 		profiles, _ := data["available_profiles"].([]domain.Profile)
 		machine, _ := data["device"].(domain.DeviceView)
-		if err := validateGeneratedRecipe(result.Recipe, machine.Model, profiles); err != nil {
+		draft, err := validateGeneratedRecipe(result.Recipe, machine.Model, profiles)
+		if err != nil {
 			return ai.Result{}, fmt.Errorf("generated recipe failed validation: %w", err)
+		}
+		// Models can leave out fields that the recipe editor reads.
+		if result.Recipe, err = json.Marshal(draft); err != nil {
+			return ai.Result{}, err
 		}
 	}
 	return result, nil
@@ -251,17 +294,17 @@ func (s *Server) performAI(ctx context.Context, cfg ai.Config, key string, input
 // Only return ingredient drafts that the same compiler used by Send can turn
 // into a supported brewing program. Device commands and native programs are
 // outside the recipe assistant's output format.
-func validateGeneratedRecipe(raw json.RawMessage, target string, profiles []domain.Profile) error {
+func validateGeneratedRecipe(raw json.RawMessage, target string, profiles []domain.Profile) (domain.Recipe, error) {
 	if value := strings.TrimSpace(string(raw)); value == "" || value[0] != '{' {
-		return errors.New("expected one recipe object")
+		return domain.Recipe{}, errors.New("expected one recipe object")
 	}
 	recipes, err := recipe.Import(raw, "json")
 	if err != nil {
-		return err
+		return domain.Recipe{}, err
 	}
 	draft := recipes[0]
 	if recipe.IsNative(draft) {
-		return errors.New("expected an ingredient recipe")
+		return domain.Recipe{}, errors.New("expected an ingredient recipe")
 	}
 	var grist, yeast, boiled bool
 	for _, item := range draft.Ingredients {
@@ -271,8 +314,15 @@ func validateGeneratedRecipe(raw json.RawMessage, target string, profiles []doma
 	for _, step := range draft.Steps {
 		boiled = boiled || ((step.Kind == "boil" || step.Kind == "hop") && step.Minutes > 0 && step.TargetC > 0)
 	}
+	// Small models sometimes label the boil as a mash rest.
+	if last := len(draft.Steps) - 1; !boiled && last >= 0 {
+		step := &draft.Steps[last]
+		if step.Kind == "mash" && step.TargetC >= 90 && step.Minutes > 0 {
+			step.Kind, boiled = "boil", true
+		}
+	}
 	if !grist || !boiled || (!yeast && strings.TrimSpace(recipe.SourceYeast(draft)) == "") {
-		return errors.New("include fermentables, a named yeast and a timed, heated boil")
+		return domain.Recipe{}, errors.New("include fermentables, a named yeast and a timed, heated boil")
 	}
 	if target == "" {
 		target = draft.SourceModel
@@ -287,16 +337,16 @@ func validateGeneratedRecipe(raw json.RawMessage, target string, profiles []doma
 		}
 		plan, err := recipe.Translate(draft, profile, 0)
 		if err != nil {
-			return err
+			return domain.Recipe{}, err
 		}
 		if plan.MachineRecipe != nil && len(plan.DeploymentBlockers) == 0 {
-			return nil
+			return draft, nil
 		}
 		if len(plan.DeploymentBlockers) > 0 {
 			reason = strings.Join(plan.DeploymentBlockers, "; ")
 		}
 	}
-	return errors.New(reason)
+	return domain.Recipe{}, errors.New(reason)
 }
 
 func (s *Server) recordAdvice(input ai.Request, result ai.Result, err error) {

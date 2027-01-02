@@ -355,15 +355,17 @@ func buildSchemas() schemaMap {
 	for k, v := range r.properties("Config") {
 		aiConfig[k] = v
 	}
-	aiConfig["provider"] = schemaMap{"type": "string", "enum": []string{"openai", "anthropic", "gemini"}}
-	aiConfig["api_key"] = schemaMap{"type": "string", "maxLength": 1024, "writeOnly": true, "description": "Provider API key. Leave blank to preserve the stored key for this provider."}
+	aiConfig["provider"] = schemaMap{"type": "string", "enum": []string{"openai", "anthropic", "gemini", "local"}}
+	aiConfig["api_key"] = schemaMap{"type": "string", "maxLength": 1024, "writeOnly": true, "description": "Provider API key. Leave blank to preserve the stored key for this provider. Optional for provider local."}
+	aiConfig["base_url"] = schemaMap{"type": "string", "maxLength": 512, "description": "Address of a local or compatible server, for provider local. Changing it removes the key saved for the old address."}
 	aiConfig["auth_mode"] = schemaMap{"type": "string", "enum": []string{"api_key", "subscription"}, "default": "api_key", "description": "Explicit billing mode. Subscription failures never fall back to an API key."}
 	aiConfig["model"] = schemaMap{"type": "string", "maxLength": 512, "description": "Provider model ID. Model discovery is available before choosing a model or enabling AI."}
 	r.values["AISettingsInput"] = schemaObject(aiConfig, "provider")
 	r.values["AIModelsInput"] = schemaObject(schemaMap{
-		"provider":  schemaMap{"type": "string", "enum": []string{"openai", "anthropic", "gemini"}},
+		"provider":  schemaMap{"type": "string", "enum": []string{"openai", "anthropic", "gemini", "local"}},
 		"auth_mode": schemaMap{"type": "string", "enum": []string{"api_key", "subscription"}, "default": "api_key"},
 		"api_key":   schemaMap{"type": "string", "maxLength": 1024, "writeOnly": true, "description": "API-key mode only. Optional unsaved key, used only for model discovery. Omit to use this provider's saved key. This operation does not change settings or credentials."},
+		"base_url":  schemaMap{"type": "string", "maxLength": 512, "description": "Server address for provider local. Omit to use the saved address. A saved key is sent only to its own address."},
 	}, "provider")
 	r.values["AISubscriptionLoginInput"] = schemaObject(schemaMap{"provider": schemaMap{"type": "string", "enum": []string{"openai"}}, "redirect_uri": schemaMap{"type": "string", "enum": []string{chatGPTCallbackURL}}}, "provider")
 	r.values["AISubscriptionCallbackInput"] = schemaObject(schemaMap{"provider": schemaMap{"type": "string", "enum": []string{"openai"}}, "callback_url": schemaMap{"type": "string", "maxLength": 16384, "writeOnly": true, "description": "Full loopback callback address containing a single-use authorization code. Never logged or exported."}}, "provider", "callback_url")
@@ -609,7 +611,7 @@ func operationParameters(e endpoint) []any {
 		query("mode", "Limit advice to one stage of the brewing workflow.", schemaMap{"type": "string", "enum": []string{"recipe", "live", "analysis"}})
 	case "/ai/models":
 		if e.method == "GET" {
-			query("provider", "Provider to query. Defaults to the selected provider.", schemaMap{"type": "string", "enum": []string{"openai", "anthropic", "gemini"}})
+			query("provider", "Provider to query. Defaults to the selected provider.", schemaMap{"type": "string", "enum": []string{"openai", "anthropic", "gemini", "local"}})
 			query("auth_mode", "Choose subscription or API-key access. An omitted mode uses saved settings only when provider is also omitted; otherwise API-key mode applies.", schemaMap{"type": "string", "enum": []string{"api_key", "subscription"}})
 		}
 	case "/ai/subscription":
