@@ -1,6 +1,6 @@
 # PicoBrew Hub
 
-The original Hub application code is licensed under the [PicoBrew Hub Source-Available License](LICENSE). Noncommercial use is royalty-free; Commercial Use requires a separate written agreement with Jeffrey Walter specifying the royalty terms. Third-party dependencies and bundled content retain their own licenses and notices.
+The original Hub application code is licensed under the [PicoBrew Hub Source-Available License](LICENSE). Noncommercial use is royalty-free; Commercial Use of the code or a derivative work requires a separate written, royalty-bearing agreement with Jeffrey Walter, even when the original code is not distributed separately. Third-party dependencies and bundled content retain their own licenses and notices.
 
 The Hub runs on your computer or Raspberry Pi and serves a browser interface for machine controls, recipes, and brew history. For first-time setup, machine compatibility, and your first brew, start with the [PicoBrew owner guide](../README.md).
 

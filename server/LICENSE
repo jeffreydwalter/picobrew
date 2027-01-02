@@ -16,6 +16,10 @@ Definitions
 "Licensed Material" means the portions of the PicoBrew Hub covered by this
 license.
 
+"Derivative Work" means a work based on, adapted from, modified from, or
+incorporating Licensed Material, in whole or in part, including a larger work
+or product that contains or is built from Licensed Material.
+
 "Noncommercial Use" means use by an individual or organization that is not
 primarily for commercial advantage or private monetary compensation and does
 not directly or indirectly produce revenue, fee income, or financial benefit.
@@ -27,7 +31,11 @@ is Commercial Use.
 "Commercial Use" means any use that is not Noncommercial Use, including use in
 a product or service offered for sale or fee, use to support paid operations,
 use by a commercial organization as part of its business, or resale or
-distribution of the Licensed Material for commercial advantage.
+distribution of Licensed Material or a Derivative Work for commercial
+advantage. Commercial Use includes commercially using, offering, distributing,
+or monetizing a Derivative Work or a product or service that incorporates or is
+built from Licensed Material, even if the Licensed Material is modified,
+embedded, or not distributed separately.
 
 Noncommercial grant
 --------------------
@@ -41,9 +49,11 @@ the Licensed Material.
 Commercial license
 ------------------
 
-Commercial Use is not licensed by this document. Before Commercial Use, you
-must obtain a separate written commercial license agreement from Jeffrey Walter
-that specifies the royalty or other payment terms and the permitted scope. The
+Commercial Use of Licensed Material or a Derivative Work is not licensed by
+this document. Before any such Commercial Use, you must obtain a separate
+written, royalty-bearing commercial license agreement from Jeffrey Walter that
+specifies the royalty terms and permitted scope. This requirement applies
+whether or not the Licensed Material is sold or distributed by itself. The
 commercial license is separate from and does not change this Noncommercial
 grant.
 
