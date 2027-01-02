@@ -20,8 +20,6 @@ type Look = BoardDesign | null
 const same = (a: Look, b: Look) => JSON.stringify(a) === JSON.stringify(b)
 function problem(error: unknown) {
   if (!(error instanceof APIError)) return 'Can’t reach the Hub. Try again when it’s back.'
-  if (error.code === 'ai_provider')
-    return 'The AI didn’t answer. Your look hasn’t changed. Try again, or check AI in Settings.'
   if (error.code === 'ai_not_configured')
     return 'AI is off. Your look hasn’t changed. Turn on AI in Settings, then try again.'
   return errorMessage(error)

@@ -1222,7 +1222,11 @@ func operationResponses(e endpoint, public, requiresJSON bool) schemaMap {
 		statuses[409] = "AI provider/key/model is not enabled, or the requested brew/device session changed."
 		statuses[422] = "The guest board design to change is not valid."
 		statuses[429] = "Another AI request is in progress."
-		statuses[502] = "Provider failed or returned an invalid recipe or design."
+		statuses[502] = "The error code identifies the failed step.\n\n" +
+			"- `ai_provider` — The request through the configured AI provider could not complete. The message names the requested action and the cause.\n" +
+			"- `ai_recipe` — Recipe generation returned an answer without a structured recipe draft, or the draft failed brewing validation.\n" +
+			"- `ai_design` — Board design returned an answer the Hub could not use as a guest board design.\n" +
+			"- `device_error` — The Hub could not read the brewer data needed for live advice."
 	}
 	if e.path == "/ai/models" {
 		statuses[400] = "Unsupported provider, authentication mode or invalid provider API key."

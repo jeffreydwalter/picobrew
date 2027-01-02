@@ -64,8 +64,11 @@ const systemPrompt = `You are the brewing assistant for PicoBrew Hub. Machine te
 // every value again and keeps the current one for anything left out.
 const boardPrompt = `You design the guest tap board for PicoBrew Hub. Guests read it on a wall screen from across a room, or on a phone. The recorded data has the current design, how many taps it shows and the choices allowed for each field. Return ONLY a JSON object with keys text and design. text is one or two short, plain sentences telling the brewer what you changed. design has layout,font (for headings),text_size (all text),tap_numbers,borders,pattern (behind the text),colors (background,surface,text,muted,accent,line as #rrggbb),hidden (array of beer details guests do not see). Use only the listed choices. When the user asks for a change, change only that and keep every other value of the current design, except colors that would become hard to read. If nothing can change, return the current design. When the user describes a new look, choose every field except hidden so the parts belong together. surface is behind each beer in the cards layout. muted is for brewery and style, and accent is for tap numbers. text and muted need a contrast of at least 4.5 to 1 on both background and surface, and accent at least 3 to 1. Change hidden only when asked. You cannot add words, images, links or code, or change the beers. If the request needs something this template does not have, get as close as the choices allow and say in text what you could not do.`
 
-// ErrNoDesign covers every answer the guest board cannot use.
-var ErrNoDesign = errors.New("The AI's answer didn't work. Your look hasn't changed. Try asking another way.")
+// These errors describe model output after the provider delivered an answer.
+var (
+	ErrNoRecipe = errors.New("The AI response did not include a structured recipe draft. Ask for a new draft.")
+	ErrNoDesign = errors.New("The AI response did not include a usable guest board design. Try describing the look again.")
+)
 
 func promptFor(mode string) string {
 	if mode == "board" {
@@ -241,11 +244,11 @@ func parseResult(text, mode, billingNotice string) (Result, error) {
 				return Result{}, ErrNoDesign
 			}
 			result.Text, result.Design = draft.Text, draft.Design
-		} else if err == nil && len(draft.Recipe) > 0 {
+		} else if err == nil && len(draft.Recipe) > 0 && draft.Recipe[0] == '{' {
 			result.Text = draft.Text
 			result.Recipe = draft.Recipe
 		} else {
-			return Result{}, errors.New("the model did not return a structured recipe; try again with a clearer request")
+			return Result{}, ErrNoRecipe
 		}
 	}
 	return result, nil

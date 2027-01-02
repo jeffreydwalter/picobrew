@@ -21,6 +21,8 @@ import (
 
 type adviceRecord = domain.AIAdvice
 
+var errInvalidAIRecipe = errors.New("The generated recipe failed brewing validation. Ask for a revised draft.")
+
 func invalidProviderKey(key string) bool {
 	return len(key) > 1024 || strings.IndexFunc(key, func(r rune) bool {
 		return unicode.IsControl(r) || unicode.IsSpace(r)
@@ -236,7 +238,16 @@ func (s *Server) performAI(ctx context.Context, cfg ai.Config, key string, input
 		result, err = s.aiClient.Assist(ctx, cfg, key, input, data)
 	}
 	if err != nil {
-		return result, err
+		if errors.Is(err, ai.ErrNoRecipe) || errors.Is(err, ai.ErrNoDesign) {
+			return ai.Result{}, err
+		}
+		action := map[string]string{
+			"recipe":   "Recipe draft unavailable",
+			"board":    "Guest board design unavailable",
+			"live":     "Live brew advice unavailable",
+			"analysis": "Recorded brew analysis unavailable",
+		}[input.Mode]
+		return ai.Result{}, fmt.Errorf("%s (%w)", action, err)
 	}
 	if base, ok := data["design"].(boardDesign); ok {
 		return finishBoardDesign(result, base)
@@ -245,7 +256,8 @@ func (s *Server) performAI(ctx context.Context, cfg ai.Config, key string, input
 		profiles, _ := data["available_profiles"].([]domain.Profile)
 		machine, _ := data["device"].(domain.DeviceView)
 		if err := validateGeneratedRecipe(result.Recipe, machine.Model, profiles); err != nil {
-			return ai.Result{}, fmt.Errorf("generated recipe failed validation: %w", err)
+			// Compiler errors can quote untrusted model output in field values.
+			return ai.Result{}, errInvalidAIRecipe
 		}
 	}
 	return result, nil
@@ -452,8 +464,11 @@ func (s *Server) aiAssist(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		code := "ai_provider"
-		if errors.Is(err, ai.ErrNoDesign) {
+		switch {
+		case errors.Is(err, ai.ErrNoDesign):
 			code = "ai_design"
+		case errors.Is(err, ai.ErrNoRecipe), errors.Is(err, errInvalidAIRecipe):
+			code = "ai_recipe"
 		}
 		s.fail(w, 502, code, err.Error())
 		return

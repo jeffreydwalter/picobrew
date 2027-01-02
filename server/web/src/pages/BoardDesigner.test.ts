@@ -151,16 +151,20 @@ it('keeps the request and the look when something fails', async () => {
   replies['/ai/assist'] = () => reply({ text: 'Done.', design: chalkboard, limitations: [] })
   ask('Same again')
   await screen.findByText('Done.')
-  const fail = (code: string) => () => reply({ error: { code, message: 'Server words' } }, 502)
-  replies['/ai/assist'] = fail('ai_provider')
+  function fail(code: string, message: string, status = 502) {
+    return () => reply({ error: { code, message } }, status)
+  }
+  const unavailable = 'Guest board design unavailable (the AI provider could not be reached)'
+  replies['/ai/assist'] = fail('ai_provider', unavailable)
   ask('Darker')
-  await screen.findByText(/The AI didn’t answer/)
+  await screen.findByText(unavailable)
   expect(screen.queryByText('Done.')).toBeNull()
   expect(screen.getByRole('textbox')).toHaveProperty('value', 'Darker')
-  replies['/ai/assist'] = fail('ai_design')
+  const invalidDesign = 'The AI response did not include a usable guest board design.'
+  replies['/ai/assist'] = fail('ai_design', invalidDesign)
   press('Try it')
-  await screen.findByText('Server words')
-  replies['/ai/assist'] = fail('ai_not_configured')
+  await screen.findByText(invalidDesign)
+  replies['/ai/assist'] = fail('ai_not_configured', 'configure AI in Settings first', 409)
   press('Try it')
   await screen.findByText(/AI is off/)
   replies['/ai/assist'] = () => Promise.reject(new TypeError('Failed to fetch'))
