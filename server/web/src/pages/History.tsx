@@ -1,6 +1,7 @@
 import { FermentDialog } from '../components/FermentDialog'
 import { MachineCare } from '../components/MachineCare'
 import { ConditioningJournal } from '../components/ConditioningJournal'
+import { useAuthoringDraft } from '../components/AuthoringDraft'
 import { sessionState } from '../lib/sessionState'
 import { picoReportLabel, zymaticReportLabel, zymaticReportState } from '../lib/history'
 import { useEffect, useMemo, useState } from 'react'
@@ -206,9 +207,33 @@ function BrewPage({ id, analyze }: { id: string; analyze: boolean }) {
   const hub = useHub()
   const resource = useResource<BrewDetail>(`/brews/${id}`, 10000)
   const brew = resource.data
-  const [notes, setNotes] = useState('')
-  const [rating, setRating] = useState(0)
-  const [dirty, setDirty] = useState(false)
+  const saved = { notes: brew?.notes || '', rating: brew?.rating || 0 }
+  const [edited, setEdited] = useState<typeof saved | null>(null)
+  const { notes, rating } = edited ?? saved
+  const dirty = notes !== saved.notes || rating !== saved.rating
+  const draft = useAuthoringDraft({
+    scope: 'brew-notes',
+    record: id,
+    revision: JSON.stringify(saved),
+    value: { notes, rating },
+    enabled: !!brew,
+    dirty,
+    restore: setEdited,
+    discard: () => setEdited(null),
+    validate: (value) =>
+      !!value &&
+      typeof value === 'object' &&
+      'notes' in value &&
+      typeof value.notes === 'string' &&
+      'rating' in value &&
+      typeof value.rating === 'number' &&
+      Number.isInteger(value.rating) &&
+      value.rating >= 0 &&
+      value.rating <= 5,
+  })
+  function edit(value: typeof saved) {
+    setEdited(value.notes === saved.notes && value.rating === saved.rating ? null : value)
+  }
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [marker, setMarker] = useState<number | null>(null)
@@ -219,12 +244,6 @@ function BrewPage({ id, analyze }: { id: string; analyze: boolean }) {
   useEffect(() => {
     if (analyze) setAnalysisOpen(true)
   }, [analyze])
-  useEffect(() => {
-    if (brew && !dirty) {
-      setNotes(brew.notes || '')
-      setRating(brew.rating || 0)
-    }
-  }, [brew, dirty])
   const events = useMemo(() => transitions(brew?.samples || []), [brew?.samples])
   async function save() {
     setBusy(true)
@@ -232,7 +251,8 @@ function BrewPage({ id, analyze }: { id: string; analyze: boolean }) {
     try {
       await api(`/brews/${id}`, { method: 'PATCH', body: { notes, rating } })
       resource.setData((current) => (current ? { ...current, notes, rating } : current))
-      setDirty(false)
+      draft.clear()
+      setEdited(null)
       resource.reload()
       await hub.refresh()
       hub.notify('Brew notes saved.')
@@ -393,9 +413,9 @@ function BrewPage({ id, analyze }: { id: string; analyze: boolean }) {
             marker !== null && (
               <Button
                 variant="secondary"
+                disabled={busy}
                 onClick={() => {
-                  setNotes((value) => `${value}${value ? '\n' : ''}[${clockTime(marker)}] `)
-                  setDirty(true)
+                  edit({ notes: `${notes}${notes ? '\n' : ''}[${clockTime(marker)}] `, rating })
                   document.getElementById('brew-notes')?.focus()
                 }}
               >
@@ -448,6 +468,7 @@ function BrewPage({ id, analyze }: { id: string; analyze: boolean }) {
               </Button>
             }
           />
+          {draft.notice}
           <div className="rating-control">
             <span>Rate this brew</span>
             {[1, 2, 3, 4, 5].map((value) => (
@@ -455,10 +476,8 @@ function BrewPage({ id, analyze }: { id: string; analyze: boolean }) {
                 aria-label={`Rate ${value} out of 5`}
                 aria-pressed={rating === value}
                 key={value}
-                onClick={() => {
-                  setRating(rating === value ? 0 : value)
-                  setDirty(true)
-                }}
+                disabled={busy}
+                onClick={() => edit({ notes, rating: rating === value ? 0 : value })}
               >
                 <Star
                   size={23}
@@ -475,11 +494,9 @@ function BrewPage({ id, analyze }: { id: string; analyze: boolean }) {
             <textarea
               id="brew-notes"
               rows={8}
+              disabled={busy}
               value={notes}
-              onChange={(event) => {
-                setNotes(event.target.value)
-                setDirty(true)
-              }}
+              onChange={(event) => edit({ notes: event.target.value, rating })}
               placeholder="Aroma, clarity, flavor, process changes…"
             />
           </Field>

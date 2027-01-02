@@ -1,13 +1,19 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { RefreshCw, Save } from 'lucide-react'
 import { useHub } from '../context'
 import { api, APIError, errorMessage } from '../lib/api'
 import { copyProgram } from '../lib/programs'
+import { isMachineProgram } from '../lib/programDraft'
+import { useAuthoringDraft } from './AuthoringDraft'
 import { zProgramLabelLimit } from '../lib/zProgram'
 import type { MachineRecipe } from '../types'
 import { Button, ErrorBanner, Field, Modal } from './ui'
 import { ProgramFields } from './Program'
-import { ZProgramFields } from './ZProgramFields'
+import { isZProgramText, ZProgramFields, type ZProgramText } from './ZProgramFields'
+
+export function installedProgramTarget(deviceID: string, programID: string, demo?: boolean) {
+  return { scope: 'installed-program', record: JSON.stringify([deviceID, programID]), demo }
+}
 
 export function InstalledProgramDialog({
   deviceID,
@@ -23,6 +29,7 @@ export function InstalledProgramDialog({
   const hub = useHub()
   const [program, setProgram] = useState(() => copyProgram(initial))
   const [generation, setGeneration] = useState(0)
+  const [inputText, setInputText] = useState<ZProgramText>([])
   const [expected, setExpected] = useState(() => copyProgram(initial))
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
@@ -30,6 +37,53 @@ export function InstalledProgramDialog({
   const target = hub.devices.find((device) => device.id === deviceID)
   const ready =
     target?.online && target.status?.ready && !target.status.busy && !target.status.stopped
+  // The Hub compares the complete program with the appliance slot on Save.
+  // Slot IDs have no revision counter in the inventory response.
+  const revision = JSON.stringify(expected)
+  const draft = useAuthoringDraft({
+    ...installedProgramTarget(deviceID, initial.id),
+    revision,
+    value: { program, inputText, refreshRequired: refreshRequired || busy === 'save' },
+    dirty:
+      JSON.stringify(program) !== revision ||
+      refreshRequired ||
+      inputText.some(
+        (row) => row.hold !== undefined || row.drain !== undefined || !!row.temperature
+      ),
+    validate: (value) => {
+      const data = value as Partial<{
+        program: MachineRecipe
+        inputText: ZProgramText
+        refreshRequired: boolean
+      }> | null
+      return (
+        isMachineProgram(data?.program) &&
+        data.program.id === expected.id &&
+        Boolean(data.program.z_program) === Boolean(expected.z_program) &&
+        Boolean(data.program.z_cloud) === Boolean(expected.z_cloud) &&
+        Boolean(data.program.z_pak) === Boolean(expected.z_pak) &&
+        isZProgramText(data.inputText) &&
+        typeof data.refreshRequired === 'boolean'
+      )
+    },
+    restore: (value) => {
+      setProgram(value.program)
+      setInputText(value.inputText)
+      setRefreshRequired(value.refreshRequired)
+      setGeneration((value) => value + 1)
+    },
+    discard: () => {
+      setProgram(copyProgram(expected))
+      setInputText([])
+      setGeneration((value) => value + 1)
+    },
+  })
+  // The in-flight snapshot prevents replay if the page closes before verification.
+  // While saving, editing is disabled, including the draft controls.
+  const clearSubmitted = useRef(draft.clear)
+  useLayoutEffect(() => {
+    clearSubmitted.current = draft.clear
+  })
   async function save() {
     setBusy('save')
     setError('')
@@ -38,6 +92,7 @@ export function InstalledProgramDialog({
         method: 'PUT',
         body: { recipe: program, expected },
       })
+      clearSubmitted.current()
       onSaved()
       hub.notify('Saved program verified on the machine.')
       onClose()
@@ -64,6 +119,8 @@ export function InstalledProgramDialog({
         throw new Error(
           'This program is no longer on the machine. Close the editor and refresh its recipe list.'
         )
+      draft.clear()
+      setInputText([])
       setGeneration((value) => value + 1)
       setProgram(copyProgram(current))
       setExpected(copyProgram(current))
@@ -85,7 +142,7 @@ export function InstalledProgramDialog({
       actions={
         <>
           <Button variant="secondary" disabled={!!busy} onClick={onClose}>
-            Cancel
+            Close
           </Button>
           {refreshRequired ? (
             <Button variant="secondary" disabled={!!busy} onClick={() => void reload()}>
@@ -101,7 +158,8 @@ export function InstalledProgramDialog({
         </>
       }
     >
-      <p>Changes are saved to this brewer and are available from its front panel and browser.</p>
+      <p>Choose Save to machine to update the program on this brewer.</p>
+      {!busy && draft.notice}
       <ErrorBanner message={error} />
       {refreshRequired && (
         <p className="notice">
@@ -125,6 +183,8 @@ export function InstalledProgramDialog({
           {program.z_program ? (
             <ZProgramFields
               key={generation}
+              inputText={inputText}
+              onInputTextChange={setInputText}
               confirmSample
               program={program.z_program}
               machineLabelLimit={zProgramLabelLimit(target?.capabilities)}

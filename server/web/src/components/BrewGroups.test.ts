@@ -8,15 +8,20 @@ import type { Device } from '../types'
 
 const originalShowModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal')
 beforeEach(() => {
+  localStorage.clear()
+  sessionStorage.clear()
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
     configurable: true,
-    value: function (this: HTMLDialogElement) { this.setAttribute('open','') },
+    value: function (this: HTMLDialogElement) {
+      this.setAttribute('open', '')
+    },
   })
 })
 afterEach(() => {
   cleanup()
-  if(originalShowModal) Object.defineProperty(HTMLDialogElement.prototype,'showModal',originalShowModal)
-  else Reflect.deleteProperty(HTMLDialogElement.prototype,'showModal')
+  if (originalShowModal)
+    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', originalShowModal)
+  else Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
   vi.unstubAllGlobals()
 })
 function brewer(id: string, model: string) {
@@ -29,9 +34,11 @@ const devices = [
   brewer('Fermentation monitor', 'picoferm'),
 ]
 function mount(child: ReturnType<typeof createElement>) {
-  return render(
-    createElement(HubContext.Provider, { value: { notify: vi.fn() } as unknown as HubState }, child)
-  )
+  const hub = {
+    notify: vi.fn(),
+    session: { authenticated: true, demo: false },
+  } as unknown as HubState
+  return render(createElement(HubContext.Provider, { value: hub }, child))
 }
 
 it('groups only explicitly selected brewers and accepts a stock Zymatic menu member', async () => {
@@ -60,6 +67,41 @@ it('groups only explicitly selected brewers and accepts a stock Zymatic menu mem
     name: 'Brew day',
     device_ids: ['Pico S', 'stock-zymatic:ABC'],
   })
+})
+
+it('recovers a group on return and clears its draft only after an explicit save', async () => {
+  const fetcher = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
+    Response.json({ groups: [], stock_candidates: [] })
+  )
+  vi.stubGlobal('fetch', fetcher)
+  const view = mount(createElement(BrewGroupManager, { devices }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Group machines' }))
+  fireEvent.change(screen.getByLabelText('Group name'), { target: { value: 'Weekend brewers' } })
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Z1' }))
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Z2' }))
+  view.unmount()
+
+  mount(createElement(BrewGroupManager, { devices }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Group machines' }))
+  expect(await screen.findByDisplayValue('Weekend brewers')).toBeTruthy()
+  for (const name of ['Z1', 'Z2']) {
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name }).checked).toBe(true)
+  }
+  const writes = () =>
+    fetcher.mock.calls.filter(([, init]) => init?.method && init.method !== 'GET')
+  expect(writes()).toHaveLength(0)
+  fireEvent.click(screen.getByRole('button', { name: 'Group' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(writes()).toHaveLength(1)
+  expect(JSON.parse(String(writes()[0][1]?.body))).toEqual({
+    name: 'Weekend brewers',
+    device_ids: ['Z1', 'Z2'],
+    revision: 0,
+  })
+
+  fireEvent.click(screen.getByRole('button', { name: 'Group machines' }))
+  expect(screen.getByLabelText<HTMLInputElement>('Group name').value).toBe('')
+  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Z1' }).checked).toBe(false)
 })
 
 it('stages a stock Zymatic invitation only after an explicit click', async () => {
@@ -95,13 +137,24 @@ it('stages a stock Zymatic invitation only after an explicit click', async () =>
 
 it('shows the source coffee settings before opening the receiving Z’s program review', async () => {
   const invite = {
-    id: 'a123', action: 'z_program', program_id: 22, program_name: 'Hot coffee',
-    group_name: 'Z stack', source_name: 'Z1', target_device_id: 'Z2', state: 'pending',
-    temperature_f: 176, water_l: 3.78541, intensity: 9, time_seconds: 1200,
+    id: 'a123',
+    action: 'z_program',
+    program_id: 22,
+    program_name: 'Hot coffee',
+    group_name: 'Z stack',
+    source_name: 'Z1',
+    target_device_id: 'Z2',
+    state: 'pending',
+    temperature_f: 176,
+    water_l: 3.78541,
+    intensity: 9,
+    time_seconds: 1200,
     expires_at: new Date(Date.now() + 100000).toISOString(),
   }
   const fetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) =>
-    Response.json(init?.method === 'POST' ? { ...invite, state: 'accepted' } : { invites: [invite] })
+    Response.json(
+      init?.method === 'POST' ? { ...invite, state: 'accepted' } : { invites: [invite] }
+    )
   )
   vi.stubGlobal('fetch', fetcher)
   mount(createElement(BrewInvitations, { devices }))
@@ -109,9 +162,14 @@ it('shows the source coffee settings before opening the receiving Z’s program 
   expect(screen.getByText('3.79 L · 176.0°F · 20 min · Intensity 9/15')).toBeTruthy()
   expect(fetcher.mock.calls.every(([, v]) => v?.method !== 'POST')).toBe(true)
   fireEvent.click(screen.getByRole('button', { name: 'Review on brewer' }))
-  await waitFor(() => expect(fetcher.mock.calls.some(([url, v]) =>
-    String(url).endsWith('/Z2/brew-invite/a123/respond') && v?.body === '{"accept":true}'
-  )).toBe(true))
+  await waitFor(() =>
+    expect(
+      fetcher.mock.calls.some(
+        ([url, v]) =>
+          String(url).endsWith('/Z2/brew-invite/a123/respond') && v?.body === '{"accept":true}'
+      )
+    ).toBe(true)
+  )
 })
 
 it('shows the dial labels while reviewing a stock Z group invitation', async () => {
@@ -133,13 +191,18 @@ it('shows the dial labels while reviewing a stock Z group invitation', async () 
       ],
     },
   }
-  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ invites: [invite] })))
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Response.json({ invites: [invite] }))
+  )
   mount(createElement(BrewInvitations, { devices }))
   fireEvent.click(await screen.findByRole('button', { name: 'Review replacement' }))
   expect(
     screen.getByText('Recipe name · “Summer garden pale ale” appears as “Summer garden pale”')
   ).toBeTruthy()
   expect(screen.getByText('Step 1 · “Single Step Infusion Mash” appears as “Mash”')).toBeTruthy()
-  const replace = screen.getByRole('button', { name: 'Replace working recipe' }) as HTMLButtonElement
+  const replace = screen.getByRole('button', {
+    name: 'Replace working recipe',
+  }) as HTMLButtonElement
   expect(replace.disabled).toBe(true)
 })

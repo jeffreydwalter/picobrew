@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { createElement } from 'react'
+import { Activity, createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -26,13 +26,14 @@ function json(data: unknown, status = 200) {
 }
 
 function mount() {
-  return render(
+  const element = (mode: 'visible' | 'hidden') =>
     createElement(
       HubContext.Provider,
-      { value: { notify } as unknown as HubState },
-      createElement(AISettingsForm)
+      { value: { notify, session: { authenticated: true } } as unknown as HubState },
+      createElement(Activity, { mode, children: createElement(AISettingsForm) })
     )
-  )
+  const view = render(element('visible'))
+  return { ...view, show: (mode: 'visible' | 'hidden') => view.rerender(element(mode)) }
 }
 
 function modelCalls() {
@@ -44,6 +45,7 @@ beforeEach(() => {
   setCSRF('test-csrf')
   notify.mockReset()
   fetchMock.mockReset()
+  localStorage.clear()
   sessionStorage.clear()
 })
 afterEach(() => {
@@ -52,6 +54,59 @@ afterEach(() => {
 })
 
 describe('AI provider model discovery', () => {
+  it('recovers unsaved provider settings without restoring an API key or saving to the Hub', async () => {
+    let saved = initial
+    fetchMock.mockImplementation(async (path, options) => {
+      if (String(path) === '/api/v1/ai/settings') {
+        if (options?.method === 'PUT') {
+          const { provider, auth_mode, model, enabled } = JSON.parse(String(options.body))
+          saved = { ...initial, provider, auth_mode, model, enabled }
+        }
+        return json(saved)
+      }
+      return json({ error: { code: 'ai_key_missing', message: 'Enter a key' } }, 409)
+    })
+    const user = userEvent.setup()
+    const view = mount()
+    await user.selectOptions(await screen.findByLabelText('Provider'), 'gemini')
+    await user.click(screen.getByLabelText('Enter model ID manually'))
+    await user.click(screen.getByLabelText('Model', { selector: 'input' }))
+    await user.paste('brew-model')
+    await user.click(screen.getByLabelText('Provider API key'))
+    await user.paste('credential-test-value')
+    await user.click(screen.getByLabelText('Enable the brew assistant'))
+    expect(screen.getByText(/Save assistant settings before leaving/)).toBeTruthy()
+    // A quick return while the next route is loading can reveal the same React screen.
+    view.show('hidden')
+    view.show('visible')
+    await waitFor(() =>
+      expect((screen.getByLabelText('Provider API key') as HTMLInputElement).value).toBe('')
+    )
+    expect((screen.getByLabelText('Model', { selector: 'input' }) as HTMLInputElement).value).toBe(
+      'brew-model'
+    )
+    view.unmount()
+    expect(JSON.stringify(localStorage)).toContain('brew-model')
+    expect(JSON.stringify([localStorage, sessionStorage])).not.toContain('credential-test-value')
+    mount()
+    await waitFor(() => {
+      expect((screen.getByLabelText('Provider') as HTMLSelectElement).value).toBe('gemini')
+      expect(
+        (screen.getByLabelText('Model', { selector: 'input' }) as HTMLInputElement).value
+      ).toBe('brew-model')
+    })
+    expect((screen.getByLabelText('Enable the brew assistant') as HTMLInputElement).checked).toBe(
+      true
+    )
+    expect((screen.getByLabelText('Provider API key') as HTMLInputElement).value).toBe('')
+    expect(fetchMock.mock.calls.some(([, options]) => options?.method === 'PUT')).toBe(false)
+    await user.click(screen.getByLabelText('Provider API key'))
+    await user.paste('credential-test-value')
+    await user.click(screen.getByRole('button', { name: 'Save assistant settings' }))
+    await waitFor(() => expect(notify).toHaveBeenCalledWith('Brew assistant settings saved.'))
+    expect(JSON.stringify(localStorage)).not.toContain('brew-model')
+  })
+
   it('uses a Gemini project key when switching from a ChatGPT subscription', async () => {
     fetchMock.mockImplementation(async (path, options) => {
       if (String(path) === '/api/v1/ai/settings')
@@ -319,7 +374,8 @@ describe('AI subscription connections', () => {
     expect(link.getAttribute('rel')).toContain('noreferrer')
     expect(screen.getByText(callbackAddress)).toBeTruthy()
     expect(modelCalls()).toHaveLength(0)
-    await user.type(screen.getByLabelText('Completed sign-in URL'), completed)
+    await user.click(screen.getByLabelText('Completed sign-in URL'))
+    await user.paste(completed)
     await user.click(screen.getByRole('button', { name: 'Finish ChatGPT sign-in' }))
     await screen.findByRole('option', { name: 'Subscription model (subscription-model)' })
     expect(screen.queryByLabelText('Completed sign-in URL')).toBeNull()
@@ -487,12 +543,17 @@ describe('ChatGPT sign-in recovery', () => {
     await user.selectOptions(await screen.findByLabelText('Connection method'), 'subscription')
     await user.click(await screen.findByRole('button', { name: 'Sign in with ChatGPT' }))
     await screen.findByRole('link', { name: 'Open ChatGPT sign-in' })
+    await user.click(screen.getByLabelText('Completed sign-in URL'))
+    await user.paste(callbackAddress + '?code=secret-code')
+    expect(screen.getByText(/Finish ChatGPT sign-in before leaving/)).toBeTruthy()
     const stored = sessionStorage.getItem('picobrew:pending-chatgpt-login')!
     expect(JSON.parse(stored)).toEqual({ provider: 'openai', auth_mode: 'subscription' })
     expect(stored).not.toContain('secret-state')
     view.unmount()
+    expect(JSON.stringify([localStorage, sessionStorage])).not.toMatch(/secret-code|secret-state/)
     view = mount()
     await screen.findByLabelText('Completed sign-in URL')
+    expect((screen.getByLabelText('Completed sign-in URL') as HTMLInputElement).value).toBe('')
     expect((screen.getByLabelText('Connection method') as HTMLSelectElement).value).toBe(
       'subscription'
     )

@@ -59,27 +59,3 @@ export function useResource<T>(path: string | null, poll = 0) {
   }, [path, poll, version])
   return { data, setData, error, loading, reload: () => setVersion((value) => value + 1) }
 }
-
-// Ask before a reload, link or browser Back discards unsaved work. Returns the
-// same question for buttons that leave with hub.navigate.
-export function useUnsavedWarning(question: string, unsaved: () => boolean) {
-  const confirmLeave = () => !unsaved() || window.confirm(question)
-  useEffect(() => {
-    const unload = (event: BeforeUnloadEvent) => {
-      if (unsaved()) {
-        event.preventDefault()
-        event.returnValue = ''
-      }
-    }
-    const leave = (event: Event) => {
-      if (!confirmLeave()) event.preventDefault()
-    }
-    window.addEventListener('beforeunload', unload)
-    window.addEventListener('hub:leave', leave)
-    return () => {
-      window.removeEventListener('beforeunload', unload)
-      window.removeEventListener('hub:leave', leave)
-    }
-  })
-  return confirmLeave
-}

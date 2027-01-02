@@ -34,7 +34,11 @@ import {
 } from '../components/ui'
 import OLED from '../components/OLED'
 import { TransferDialog } from '../components/TransferDialog'
-import { InstalledProgramDialog } from '../components/InstalledProgramDialog'
+import {
+  InstalledProgramDialog,
+  installedProgramTarget,
+} from '../components/InstalledProgramDialog'
+import { deleteAuthoringDrafts } from '../lib/authoringDrafts'
 import { BrewAIMonitor, type AIMonitorState } from '../components/BrewAIMonitor'
 import { DeviceDialog, DeviceKeyNotice, RemoveDeviceDialog } from '../components/DeviceDialogs'
 import { MachineFirmwareDialog } from '../components/FirmwarePackages'
@@ -293,7 +297,9 @@ function BrewerMachine({ id, initialRecipe }: MachineProps) {
   const commands = device.capabilities?.commands || []
   const programs = Object.keys(programNames).filter((name) => commands.includes(name))
   const programLabel = (name: string) =>
-    name === 'sous-vide' && commands.includes('sous-vide-no-keg') ? 'Sous vide with keg' : programNames[name] || name
+    name === 'sous-vide' && commands.includes('sous-vide-no-keg')
+      ? 'Sous vide with keg'
+      : programNames[name] || name
   const program = programs.includes(chosenProgram) ? chosenProgram : programs[0] || ''
   const hasRecipes = supports(device.capabilities, 'recipes')
   const hasPrograms = hasRecipes || programs.length > 0
@@ -722,7 +728,9 @@ function BrewerMachine({ id, initialRecipe }: MachineProps) {
                           !!status?.stopped ||
                           !!pending
                         }
-                        onClick={() => setRemoveRecipe(recipes.find((recipe) => recipe.id === recipeID) || null)}
+                        onClick={() =>
+                          setRemoveRecipe(recipes.find((recipe) => recipe.id === recipeID) || null)
+                        }
                       >
                         <Trash2 size={13} />
                         Remove selected copy
@@ -748,9 +756,7 @@ function BrewerMachine({ id, initialRecipe }: MachineProps) {
                     disabled={
                       !allowed(program) || !live.ready || !!pending || !!status?.busy || interrupted
                     }
-                    onClick={() =>
-                      requestStart({ command: program, label: programLabel(program) })
-                    }
+                    onClick={() => requestStart({ command: program, label: programLabel(program) })}
                   >
                     Open program
                     <ArrowUpRight size={16} />
@@ -967,6 +973,7 @@ function BrewerMachine({ id, initialRecipe }: MachineProps) {
                 method: 'DELETE',
                 body: { expected: removeRecipe },
               })
+              deleteAuthoringDrafts(installedProgramTarget(id, removeRecipe.id, hub.session?.demo))
               setRecipeID('')
               native.reload()
               setRemoveRecipe(null)

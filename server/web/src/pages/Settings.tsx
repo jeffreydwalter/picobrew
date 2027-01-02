@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { Download } from 'lucide-react'
 import { useHub } from '../context'
 import { api, download, errorMessage } from '../lib/api'
+import { listAuthoringDrafts } from '../lib/authoringDrafts'
 import type { Profile } from '../types'
+import { useAuthoringDraft } from '../components/AuthoringDraft'
 import { AISettingsForm } from '../components/AISettingsForm'
 import { FirmwareManager } from '../components/FirmwareManager'
 import { Button, ErrorBanner, Field, PageTitle } from '../components/ui'
@@ -51,9 +53,7 @@ export default function Settings() {
             <h2>Equipment calibration</h2>
             <p>Replace planning assumptions with measurements from your own equipment.</p>
           </div>
-          <div className="settings-fields">
-            <CalibrationForm />
-          </div>
+          <div className="settings-fields">{hub.profiles.length > 0 && <CalibrationForm />}</div>
         </section>
         <section className="settings-row">
           <div className="settings-description">
@@ -147,38 +147,74 @@ export default function Settings() {
 
 function CalibrationForm() {
   const hub = useHub()
-  const [id, setID] = useState('')
-  const [form, setForm] = useState({
-    batch_liters: hub.profiles[0]?.batch_liters ?? 0,
-    efficiency: hub.profiles[0]?.efficiency ?? 0,
-    max_grain_kg: hub.profiles[0]?.max_grain_kg ?? 0,
-    max_hop_slot_g: hub.profiles[0]?.max_hop_slot_g ?? 0,
+  const [id, setID] = useState(() => {
+    if (!hub.session?.authenticated) return ''
+    return (
+      listAuthoringDrafts(hub.session.demo, 'equipment-calibration').find((draft) =>
+        hub.profiles.some((profile) => profile.id === draft.record)
+      )?.record ?? ''
+    )
   })
+  const selected = hub.profiles.find((profile) => profile.id === id) ?? hub.profiles[0]
+  return (
+    <>
+      <Field label="Equipment model">
+        <select value={selected?.id || ''} onChange={(event) => setID(event.target.value)}>
+          {hub.profiles.map((profile) => (
+            <option key={profile.id} value={profile.id}>
+              {profile.name}
+            </option>
+          ))}
+        </select>
+      </Field>
+      {selected && <CalibrationFields key={selected.id} selected={selected} />}
+    </>
+  )
+}
+
+function calibrationFields(profile: Profile) {
+  return {
+    batch_liters: profile.batch_liters,
+    efficiency: profile.efficiency,
+    max_grain_kg: profile.max_grain_kg,
+    max_hop_slot_g: profile.max_hop_slot_g ?? 0,
+  }
+}
+
+function CalibrationFields({ selected }: { selected: Profile }) {
+  const hub = useHub()
+  const [saved, setSaved] = useState(selected)
+  useEffect(() => setSaved(selected), [selected])
+  const baseline = calibrationFields(saved)
+  const [edited, setForm] = useState<typeof baseline | null>(null)
+  const form = edited ?? baseline
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const selected = hub.profiles.find((profile) => profile.id === id)
-  function choose(profile: Profile) {
-    setID(profile.id)
-    setForm({
-      batch_liters: profile.batch_liters,
-      efficiency: profile.efficiency,
-      max_grain_kg: profile.max_grain_kg,
-      max_hop_slot_g: profile.max_hop_slot_g ?? 0,
-    })
-    setError('')
-  }
-  useEffect(() => {
-    if (!id && hub.profiles[0]) choose(hub.profiles[0])
-  }, [hub.profiles, id])
+  const draft = useAuthoringDraft({
+    scope: 'equipment-calibration',
+    record: selected.id,
+    revision: JSON.stringify(baseline),
+    value: form,
+    dirty: JSON.stringify(form) !== JSON.stringify(baseline),
+    restore: setForm,
+    discard: () => setForm(null),
+    validate: (value) =>
+      !!value &&
+      typeof value === 'object' &&
+      Object.keys(value).length === Object.keys(baseline).length &&
+      Object.keys(baseline).every((key) => Number.isFinite(Reflect.get(value, key))),
+  })
   async function save(reset = false) {
     setBusy(true)
     setError('')
     try {
-      const profile = await api<Profile>(`/profiles/${id}`, {
+      const profile = await api<Profile>(`/profiles/${selected.id}`, {
         method: reset ? 'DELETE' : 'PUT',
         ...(!reset ? { body: form } : {}),
       })
-      choose(profile)
+      draft.clear()
+      setSaved(profile)
+      setForm(null)
       await hub.refresh()
       hub.notify(reset ? 'Planning defaults restored.' : 'Equipment calibration saved.')
     } catch (error) {
@@ -189,25 +225,11 @@ function CalibrationForm() {
   }
   return (
     <>
-      <Field label="Equipment model">
-        <select
-          value={id}
-          onChange={(event) => {
-            const profile = hub.profiles.find((profile) => profile.id === event.target.value)
-            if (profile) choose(profile)
-          }}
-        >
-          {hub.profiles.map((profile) => (
-            <option key={profile.id} value={profile.id}>
-              {profile.name}
-            </option>
-          ))}
-        </select>
-      </Field>
       <div className="form-grid thirds">
         <Field label="Usable batch size (L)">
           <input
             type="number"
+            disabled={busy}
             min="0.1"
             step="any"
             value={form.batch_liters}
@@ -220,6 +242,7 @@ function CalibrationForm() {
         >
           <input
             type="number"
+            disabled={busy}
             min="1"
             max="100"
             step="0.1"
@@ -233,6 +256,7 @@ function CalibrationForm() {
         >
           <input
             type="number"
+            disabled={busy}
             min="0"
             step="any"
             value={form.max_grain_kg}
@@ -245,6 +269,7 @@ function CalibrationForm() {
         >
           <input
             type="number"
+            disabled={busy}
             min="0"
             step="any"
             value={form.max_hop_slot_g}
@@ -253,13 +278,13 @@ function CalibrationForm() {
         </Field>
       </div>
       <p className="help-text">
-        {selected?.user_configured
+        {saved.user_configured
           ? 'Using your saved calibration values.'
           : 'Using starting defaults; efficiency is an estimate.'}{' '}
         These values apply to every machine of this model. Use measured values before relying on
         scaled recipes.
       </p>
-      {selected && (selected.notes || (selected.sources?.length ?? 0) > 0) && (
+      {(selected.notes || (selected.sources?.length ?? 0) > 0) && (
         <details className="profile-notes">
           <summary>Profile notes</summary>
           {selected.notes && <p>{selected.notes}</p>}
@@ -280,12 +305,13 @@ function CalibrationForm() {
           )}
         </details>
       )}
+      {draft.notice}
       <ErrorBanner message={error} />
       <div className="inline-actions">
-        <Button disabled={!id || busy} onClick={() => void save()}>
+        <Button disabled={busy} onClick={() => void save()}>
           Save calibration
         </Button>
-        <Button variant="ghost" disabled={!id || busy} onClick={() => void save(true)}>
+        <Button variant="ghost" disabled={busy} onClick={() => void save(true)}>
           Restore planning defaults
         </Button>
       </div>

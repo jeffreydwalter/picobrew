@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { HubContext, type HubState } from '../context'
 import { AIWorkbench } from '../pages/Assistant'
@@ -39,6 +39,7 @@ function mount(element: ReturnType<typeof createElement>) {
       HubContext.Provider,
       {
         value: {
+          session: { authenticated: true, demo: false },
           recipes: [recipe],
           devices: [],
           brews: [],
@@ -57,6 +58,8 @@ function requestBodies() {
 }
 
 beforeEach(() => {
+  localStorage.clear()
+  sessionStorage.clear()
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
     configurable: true,
     value() {
@@ -86,6 +89,98 @@ afterEach(() => {
 })
 
 describe('contextual AI workflow', () => {
+  const question = () =>
+    screen.getByLabelText('What would you like to explore?') as HTMLTextAreaElement
+  const stored = () => Object.values(localStorage).join(' ')
+  const enter = (value: string) => fireEvent.change(question(), { target: { value } })
+
+  it('recovers unsent questions for the same brew and sends only on Ask', async () => {
+    const workbench = (brewID: string) =>
+      mount(createElement(AIWorkbench, { mode: 'analysis', brewID }))
+    const first = workbench('brew-a')
+    enter('Review the cooling curve')
+    await waitFor(() => expect(stored()).toContain('Review the cooling curve'))
+    first.unmount()
+    const other = workbench('brew-b')
+    expect(question().value).toBe('')
+    other.unmount()
+    const restored = workbench('brew-a')
+    await waitFor(() => expect(question().value).toBe('Review the cooling curve'))
+    expect(requestBodies()).toEqual([])
+    await screen.findByText('openai · test-model')
+    fireEvent.click(screen.getByRole('button', { name: 'Ask the assistant' }))
+    await screen.findByText('A balanced draft.')
+    expect(requestBodies()).toEqual([
+      { mode: 'analysis', brew_id: 'brew-a', prompt: 'Review the cooling curve' },
+    ])
+    expect(stored()).not.toContain('Review the cooling curve')
+    expect(stored()).not.toContain('A balanced draft.')
+    restored.unmount()
+    workbench('brew-a')
+    expect(question().value).toBe('')
+  })
+
+  it('preserves a revised prompt when the previous question completes', async () => {
+    let resolve!: (response: Response) => void
+    fetchMock.mockImplementation(async (url) => {
+      if (String(url).endsWith('/ai/settings'))
+        return json({
+          enabled: true,
+          key_configured: true,
+          provider: 'openai',
+          model: 'test-model',
+        })
+      if (String(url).endsWith('/ai/assist'))
+        return new Promise<Response>((done) => {
+          resolve = done
+        })
+      return json([])
+    })
+    const workbench = () => mount(createElement(AIWorkbench, { mode: 'recipe' }))
+    const first = workbench()
+    await screen.findByText('openai · test-model')
+    enter('Submitted question')
+    fireEvent.click(screen.getByRole('button', { name: 'Ask the assistant' }))
+    await waitFor(() => expect(resolve).toBeTypeOf('function'))
+    enter('New question typed while waiting')
+    resolve(json({ text: 'First answer', limitations: [] }))
+    await screen.findByText('First answer')
+    first.unmount()
+    workbench()
+    await waitFor(() => expect(question().value).toBe('New question typed while waiting'))
+    expect(requestBodies()).toHaveLength(1)
+  })
+
+  it('retains selected recipe context but keeps incidental searches and recognized credentials out of drafts', async () => {
+    const workbench = () => mount(createElement(AIWorkbench, { mode: 'recipe' }))
+    const first = workbench()
+    fireEvent.change(screen.getByLabelText('Existing recipe to build on (optional)'), {
+      target: { value: 'Unsubmitted search' },
+    })
+    enter('A small batch')
+    await waitFor(() => expect(stored()).toContain('A small batch'))
+    expect(stored()).not.toContain('Unsubmitted search')
+    fireEvent.change(screen.getByLabelText('Existing recipe to build on (optional)'), {
+      target: { value: 'porter' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Library porter' }))
+    enter('Consider a new malt')
+    first.unmount()
+    const reopened = workbench()
+    await waitFor(() => expect(question().value).toBe('Consider a new malt'))
+    expect(
+      (screen.getByLabelText('Existing recipe to build on (optional)') as HTMLInputElement).value
+    ).toBe('Library porter')
+    enter('Authorization: Bearer example-token')
+    await screen.findByText(/Draft recovery is paused/)
+    expect(stored()).not.toContain('example-token')
+    expect(stored()).not.toContain('Consider a new malt')
+    reopened.unmount()
+    workbench()
+    expect(question().value).toBe('')
+    expect(requestBodies()).toEqual([])
+  })
+
   it.each(
     (['openai', 'anthropic'] as const).flatMap((provider) =>
       (['recipe', 'live', 'analysis'] as const).map((mode) => ({ provider, mode }))
@@ -179,7 +274,9 @@ describe('contextual AI workflow', () => {
     const user = userEvent.setup()
     mount(createElement(AIWorkbench, { mode: 'recipe' }))
     await screen.findByText('Not configured')
-    expect(await screen.findByText(/Choose OpenAI, Anthropic, or Google Gemini in Settings/)).toBeTruthy()
+    expect(
+      await screen.findByText(/Choose OpenAI, Anthropic, or Google Gemini in Settings/)
+    ).toBeTruthy()
     await user.type(screen.getByLabelText('What would you like to explore?'), 'Make a recipe')
     expect(
       (screen.getByRole('button', { name: 'Ask the assistant' }) as HTMLButtonElement).disabled

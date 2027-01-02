@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { KeyRound, Loader2, Plus, RefreshCw, Save, Trash2 } from 'lucide-react'
-import { useHub } from '../context'
+import { useHub, useResource } from '../context'
 import { api, errorMessage } from '../lib/api'
 import { deviceModelLabel, liveReadingsStatus, modelLabel } from '../lib/utils'
 import type { Device } from '../types'
 import { Button, ErrorBanner, Field, Modal } from './ui'
+import { useAuthoringDraft } from './AuthoringDraft'
+import { deleteAuthoringDrafts } from '../lib/authoringDrafts'
+import { draftLanAddress } from '../lib/draftLanAddress'
 import { StockSetupGuide } from './StockSetupGuide'
 import { StockBrewerSetup } from './StockBrewerFleet'
 import { NetworkDiscovery, type NetworkCandidate } from './NetworkDiscovery'
@@ -29,6 +32,38 @@ export function HubConnectionStatus({ device }: { device: Device }) {
   )
 }
 
+function connectionDetails(device: Device | undefined, demo: boolean) {
+  return {
+    name: device?.name || '',
+    location: device?.location || '',
+    model: device?.model || (demo ? 'pico-pro' : ''),
+    adapter: device?.adapter || (demo ? 'simulator' : 'pico-standalone'),
+    enabled: device?.enabled ?? true,
+  }
+}
+
+type ConnectionDetails = ReturnType<typeof connectionDetails> & {
+  address?: string | null
+  useExistingKey?: true
+}
+function validConnectionDetails(value: unknown): value is ConnectionDetails {
+  if (!value || typeof value !== 'object') return false
+  const details = value as Partial<ConnectionDetails>
+  return (
+    typeof details.name === 'string' &&
+    details.name.length <= 100 &&
+    typeof details.location === 'string' &&
+    details.location.length <= 160 &&
+    (details.address == null ||
+      (typeof details.address === 'string' &&
+        draftLanAddress(details.address) === details.address)) &&
+    (details.useExistingKey === undefined || details.useExistingKey === true) &&
+    typeof details.model === 'string' &&
+    ['simulator', 'pico-standalone'].includes(details.adapter || '') &&
+    typeof details.enabled === 'boolean'
+  )
+}
+
 export function DeviceDialog({
   device,
   usbJobId,
@@ -43,15 +78,9 @@ export function DeviceDialog({
   const [observed, setObserved] = useState<Device | null>(null)
   const current = observed || live
   useEffect(() => setObserved(null), [live])
-  const [form, setForm] = useState({
-    name: device?.name || '',
-    model: device?.model || (hub.session.demo ? 'pico-pro' : ''),
-    adapter: device?.adapter || (hub.session.demo ? 'simulator' : 'pico-standalone'),
-    base_url: device?.base_url || '',
-    api_key: '',
-    location: device?.location || '',
-    enabled: device?.enabled ?? true,
-  })
+  const baseline = connectionDetails(device, hub.session.demo)
+  const initialForm = { ...baseline, base_url: device?.base_url || '', api_key: '' }
+  const [form, setForm] = useState(initialForm)
   const [busy, setBusy] = useState(false)
   const [identifying, setIdentifying] = useState(false)
   const [error, setError] = useState('')
@@ -62,7 +91,11 @@ export function DeviceDialog({
   const [pairCode, setPairCode] = useState('')
   const request = useRef<AbortController | null>(null)
   useEffect(() => () => request.current?.abort(), [])
-  const locked = busy || identifying
+  // Use the creation time to recover this enrollment without storing its credential lookup handle.
+  const usbJob = useResource<{ created_at: string }>(usbJobId ? '/usb/jobs/' + usbJobId : null)
+  const setupTime = usbJob.data?.created_at
+  const pending = busy || identifying
+  const locked = pending || (!!usbJobId && !setupTime && usbJob.loading)
   const physical = form.adapter === 'pico-standalone'
   const selected = physical && candidate?.base_url === form.base_url ? candidate : null
   const keyOnly = selected?.model === 'picoferm' || selected?.model === 'picostill'
@@ -74,6 +107,45 @@ export function DeviceDialog({
     !invalidIdentity &&
     !!(current?.model_selection_required || current?.model_source === 'manual')
   const connectionChanged = !!form.api_key || form.base_url !== device?.base_url
+  const { name, location, model, adapter, enabled } = form
+  const safeAddress = draftLanAddress(form.base_url)
+  const addressChanged = form.base_url !== initialForm.base_url
+  // null asks for a fresh address on return when the edited URL could contain credentials.
+  const details: ConnectionDetails = {
+    name,
+    location,
+    model,
+    adapter,
+    enabled,
+    ...(addressChanged && { address: form.base_url && (safeAddress || null) }),
+    ...(physical && (manualKey || keyOnly) && { useExistingKey: true }),
+  }
+  const draft = useAuthoringDraft({
+    scope: 'machine-connection',
+    record: device ? 'device/' + device.id : usbJobId ? 'new/usb/' + setupTime : 'new',
+    enabled: !usbJobId || !!setupTime,
+    revision: JSON.stringify([device?.created_at, baseline, draftLanAddress(initialForm.base_url)]),
+    value: details,
+    dirty: JSON.stringify(details) !== JSON.stringify(baseline),
+    validate: validConnectionDetails,
+    restore: ({ name, location, model, adapter, enabled, address, useExistingKey }) => {
+      setManualKey(!!useExistingKey)
+      setForm({
+        name,
+        location,
+        model: device && !manualModel ? baseline.model : model,
+        adapter: device?.adapter || adapter,
+        enabled,
+        base_url: address === undefined ? initialForm.base_url : (address ?? ''),
+        api_key: '',
+      })
+    },
+    discard: () => {
+      setForm(initialForm)
+      setManualKey(false)
+      setCandidate(null)
+    },
+  })
   function selectCandidate(item: NetworkCandidate) {
     if (item.source === 'pico-register' || (item.source === 'stock' && item.model === 'z-series')) {
       setStockSetup(item)
@@ -128,6 +200,7 @@ export function DeviceDialog({
           signal: controller.signal,
         })
       }
+      draft.clear()
       await hub.refresh()
       hub.notify(
         device
@@ -197,12 +270,12 @@ export function DeviceDialog({
     <Modal
       title={device ? 'Edit machine connection' : 'Add machine'}
       onClose={() => {
-        if (!locked || pairCode) onClose()
+        if (!pending || pairCode) onClose()
       }}
       actions={
         <>
-          <Button variant="secondary" onClick={onClose} disabled={locked && !pairCode}>
-            Cancel
+          <Button variant="secondary" onClick={onClose} disabled={pending && !pairCode}>
+            {draft.status === 'clean' || pairCode ? 'Cancel' : 'Close'}
           </Button>
           <Button form="device-form" type="submit" disabled={locked}>
             {busy ? (
@@ -236,6 +309,21 @@ export function DeviceDialog({
         </Button>
       )}
       <form id="device-form" onSubmit={submit}>
+        {draft.notice}
+        {usbJobId && !setupTime && (
+          <p role="status" className="help-text">
+            {usbJob.error ? (
+              <>
+                Draft recovery is unavailable until this USB setup loads.{' '}
+                <Button type="button" variant="ghost" onClick={usbJob.reload}>
+                  Retry
+                </Button>
+              </>
+            ) : (
+              'Loading this USB setup for draft recovery…'
+            )}
+          </p>
+        )}
         <div className="form-grid">
           <Field label="Machine name">
             <input
@@ -340,6 +428,11 @@ export function DeviceDialog({
                 placeholder="http://picobrew.local"
               />
             </Field>
+            {addressChanged && form.base_url && !safeAddress && (
+              <p className="help-text">
+                This address is excluded from drafts. Re-enter it when you return.
+              </p>
+            )}
             {usbJobId ? (
               <p className="help-text">
                 The Hub will use the key it saved during USB setup and check the machine’s identity.
@@ -411,7 +504,10 @@ export function DeviceDialog({
                         }}
                       />
                     </Field>
-                    <Field label="Machine API key">
+                    <Field
+                      label="Machine API key"
+                      hint="Re-enter the key if you leave before saving. Keys are excluded from drafts."
+                    >
                       <input
                         type="password"
                         autoComplete="new-password"
@@ -484,6 +580,14 @@ export function RemoveDeviceDialog({
     setError('')
     try {
       await api(`/devices/${device.id}`, { method: 'DELETE' })
+      deleteAuthoringDrafts({
+        demo: hub.session.demo,
+        scope: 'machine-connection',
+        record: 'device/' + device.id,
+      })
+      for (const scope of ['device-preferences', 'receiver-settings', 'picoferm-brewer']) {
+        deleteAuthoringDrafts({ demo: hub.session.demo, scope, record: device.id })
+      }
       await hub.refresh()
       hub.notify('Machine removed from the brewery. Brew history is retained.')
       onClose()

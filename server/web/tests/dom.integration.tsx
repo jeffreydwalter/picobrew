@@ -398,18 +398,13 @@ describe('community catalog and local recipe slots', () => {
 
       window.location.hash = `/recipes/${recipeID}`
       const convert = await screen.findByRole('button', { name: 'Edit as a standard Pico program' })
-      const confirmation = vi
-        .spyOn(window, 'confirm')
-        .mockReturnValueOnce(false)
-        .mockReturnValueOnce(true)
-      try {
-        await user.click(convert)
-        expect(screen.getByRole('heading', { name: 'Z PicoPak adapter' })).toBeTruthy()
-        await user.click(convert)
-        expect(confirmation).toHaveBeenCalledTimes(2)
-      } finally {
-        confirmation.mockRestore()
-      }
+      await user.click(convert)
+      const conversionDialog = () =>
+        screen.getByRole('dialog', { name: 'Edit as a standard Pico program?' })
+      await user.click(within(conversionDialog()).getByRole('button', { name: 'Cancel' }))
+      expect(screen.getByRole('heading', { name: 'Z PicoPak adapter' })).toBeTruthy()
+      await user.click(convert)
+      await user.click(within(conversionDialog()).getByRole('button', { name: 'Convert program' }))
       expect(
         (screen.getByLabelText('Step 1 hold (min)', { exact: true }) as HTMLInputElement).value
       ).toBe('0')

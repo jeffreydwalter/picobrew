@@ -3,12 +3,37 @@ import { RefreshCw } from 'lucide-react'
 import { useHub, useResource } from '../context'
 import { api, APIError, errorMessage } from '../lib/api'
 import type { AIAuthMode, AIModel, AIModels, AISettings, AISubscription } from '../types'
+import { useAuthoringDraft } from './AuthoringDraft'
 import { Button, ErrorBanner, Field, Loading } from './ui'
 
 const chatGPTCallback = 'http://127.0.0.1:1455/auth/callback'
 const pendingLoginStorageKey = 'picobrew:pending-chatgpt-login'
 const authMode = (value?: AIAuthMode): AIAuthMode => value || 'api_key'
 type PendingRequest = { sequence: number; controller?: AbortController }
+
+// Only these operator-editable preferences belong in a browser draft.
+function draftFields(settings: AISettings) {
+  return {
+    provider: settings.provider,
+    auth_mode: authMode(settings.auth_mode),
+    model: settings.model,
+    enabled: settings.enabled,
+  }
+}
+type ProviderDraft = ReturnType<typeof draftFields> & { manualModel: boolean }
+
+function isProviderDraft(value: unknown): value is ProviderDraft {
+  if (!value || typeof value !== 'object') return false
+  const draft = value as Partial<ProviderDraft>
+  return (
+    ['openai', 'anthropic', 'gemini'].includes(draft.provider || '') &&
+    (draft.auth_mode === 'api_key' ||
+      (draft.auth_mode === 'subscription' && draft.provider !== 'gemini')) &&
+    typeof draft.model === 'string' &&
+    typeof draft.enabled === 'boolean' &&
+    typeof draft.manualModel === 'boolean'
+  )
+}
 
 // Remember only the selected connection while browser sign-in is in progress.
 // Credentials and callback/authorization URLs stay out of browser storage.
@@ -45,6 +70,7 @@ export function AISettingsForm() {
     key_configured: false,
   })
   const [key, setKey] = useState('')
+  const [loadedSettings, setLoadedSettings] = useState<AISettings | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [models, setModels] = useState<AIModel[]>([])
@@ -210,7 +236,7 @@ export function AISettingsForm() {
     cancelModels()
     cancelSubscription()
     const resumeLogin = hasPendingLogin()
-    const saved = resumeLogin
+    const serverSettings = resumeLogin
       ? {
           ...resource.data,
           provider: 'openai',
@@ -222,7 +248,15 @@ export function AISettingsForm() {
               : savedKeys.current.openai || false,
         }
       : { ...resource.data, auth_mode: authMode(resource.data.auth_mode) }
+    // React can reveal the same Settings screen after briefly suspending it.
+    // A repeated read of the same saved preferences must preserve its open draft.
+    const previous = loadedSettings && JSON.stringify(draftFields(loadedSettings))
+    const resumeEdits =
+      previous === JSON.stringify(draftFields(resource.data)) &&
+      previous !== JSON.stringify(draftFields(form))
+    const saved = resumeEdits ? form : serverSettings
     savedKeys.current[resource.data.provider] = resource.data.key_configured
+    setLoadedSettings(resource.data)
     setForm(saved)
     setKey('')
     setModels([])
@@ -303,6 +337,36 @@ export function AISettingsForm() {
     setError('')
   }
 
+  function applyDraft(value: ProviderDraft) {
+    if (value.provider !== form.provider || value.auth_mode !== authMode(form.auth_mode)) {
+      chooseConnection(value.provider, value.auth_mode)
+    }
+    setForm((current) => ({
+      ...current,
+      provider: value.provider,
+      auth_mode: value.auth_mode,
+      model: value.model,
+      enabled: value.enabled,
+    }))
+    setManualModel(value.manualModel)
+  }
+  const baseline = resource.data && draftFields(resource.data)
+  const revision = JSON.stringify(baseline)
+  const fields = draftFields(form)
+  const draft = useAuthoringDraft({
+    scope: 'assistant-settings',
+    record: 'hub',
+    revision,
+    enabled: !!loadedSettings && JSON.stringify(draftFields(loadedSettings)) === revision,
+    value: { ...fields, manualModel },
+    dirty: JSON.stringify(fields) !== revision,
+    restore: applyDraft,
+    discard: () => {
+      if (baseline) applyDraft({ ...baseline, manualModel: false })
+    },
+    validate: isProviderDraft,
+  })
+
   async function save(event: FormEvent) {
     event.preventDefault()
     setBusy(true)
@@ -321,6 +385,7 @@ export function AISettingsForm() {
       })
       setKey('')
       rememberPendingLogin(false)
+      draft.clear()
       resource.setData(saved)
       hub.notify('Brew assistant settings saved.')
     } catch (error) {
@@ -600,6 +665,19 @@ export function AISettingsForm() {
         the assistant cannot start a machine or change its outputs. You review recipe drafts and
         send changes yourself.
       </p>
+      {key && (
+        <p className="help-text">
+          Save assistant settings before leaving to keep this API key. It stays out of browser
+          drafts.
+        </p>
+      )}
+      {callback && (
+        <p className="help-text">
+          Finish ChatGPT sign-in before leaving. The completed sign-in URL stays out of browser
+          drafts.
+        </p>
+      )}
+      {draft.notice}
       <ErrorBanner message={error || resource.error} />
       <Button type="submit" disabled={busy || subscriptionBusy || loadingModels}>
         {busy ? 'Saving…' : 'Save assistant settings'}

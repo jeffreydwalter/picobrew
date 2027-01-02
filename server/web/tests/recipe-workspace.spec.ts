@@ -161,122 +161,132 @@ test('library actions follow selection and Escape uses the visible Back action',
   const form = await page.getByRole('region', { name: 'Recipe wizard' }).boundingBox()
   expect(form?.width).toBe(header?.width)
   await page.getByLabel('Recipe name').fill('Unsaved test recipe')
-  page.once('dialog', (dialog) => dialog.dismiss())
-  await page.keyboard.press('Escape')
-  await expect(page.getByLabel('Recipe name')).toHaveValue('Unsaved test recipe')
-  page.once('dialog', (dialog) => dialog.accept())
   await page.keyboard.press('Escape')
   await expect(page).toHaveURL(/#\/recipes$/)
+  await page.goBack()
+  await expect(page.getByLabel('Recipe name')).toHaveValue('Unsaved test recipe')
 })
 
-for (const [editor, path, field, question] of [
-  ['recipe guide', '/recipes/new', 'Recipe name', 'recipe'],
-  ['saved recipe', '/recipes/weekend-pale', 'Recipe name', 'recipe'],
-  ['machine program', '/recipes/new?mode=program&model=pico-s', 'Program name', 'program'],
-  ['Z program', '/recipes/new?mode=program&model=z', 'Program name', 'program'],
-])
-  test(`the ${editor} asks before any way of leaving discards unsaved changes`, async ({
-    page,
-  }) => {
-    const asked: string[] = []
-    let leave = false
+for (const [editor, path, label] of [
+  ['recipe guide', '/recipes/new', 'Recipe name'],
+  ['batch recipe', '/recipes/new?mode=batch', 'Recipe name'],
+  ['saved recipe', '/recipes/weekend-pale', 'Recipe name'],
+  ['machine program', '/recipes/new?mode=program&model=pico-s', 'Program name'],
+  ['Z program', '/recipes/new?mode=program&model=z', 'Program name'],
+]) {
+  test(`the ${editor} draft survives Back, Forward, links, Escape and reload`, async ({ page }) => {
+    const dialogs: string[] = []
+    const writes: string[] = []
     page.on('dialog', async (dialog) => {
-      asked.push(dialog.message())
-      await (leave ? dialog.accept() : dialog.dismiss())
+      dialogs.push(dialog.type())
+      await dialog.dismiss()
     })
-    const main = page.getByRole('navigation', { name: 'Main navigation' })
-    await page.goto('/#/recipes')
-    await expect(page.getByLabel('Select Weekend Pale')).toBeVisible()
-    await page.evaluate((next) => (location.hash = next), path)
-    const name = page.getByLabel(field, { exact: true })
-    await name.fill('Unsaved change')
-    const exits = [
-      () => main.getByRole('link', { name: 'Brew journal' }).click(),
-      () => page.getByRole('link', { name: 'Browse all' }).click(),
-      () => page.evaluate(() => history.back()),
-      () => page.evaluate(() => history.back()),
-      () => page.getByRole('button', { name: 'Sign out' }).click(),
-      () => page.getByRole('button', { name: 'Back', exact: true }).click(),
-    ]
-    for (const [i, exit] of exits.entries()) {
-      await exit()
-      await expect.poll(() => asked.length).toBe(i + 1)
-      await expect.poll(() => page.evaluate(() => location.hash)).toBe('#' + path)
-      await expect(name).toHaveValue('Unsaved change')
-      await expect(main.getByRole('link', { name: /^Recipes/ })).toHaveAttribute(
-        'aria-current',
-        'page'
-      )
-    }
-    leave = true
-    await page.evaluate(() => history.back())
-    await expect(page.getByLabel('Select Weekend Pale')).toBeVisible()
+    page.on('request', (request) => {
+      const path = new URL(request.url()).pathname
+      if (path.startsWith('/api/') && request.method() !== 'GET')
+        writes.push(request.method() + ' ' + path)
+    })
+    await page.goto('/')
+    const overview = page.getByRole('heading', { name: 'Brewery', exact: true })
+    await expect(overview).toBeVisible()
+    await expect.poll(() => new URL(page.url()).hash).toBe('')
+    await page.goto('/#' + path)
+    const name = page.getByLabel(label, { exact: true })
+    const value = 'Cellar test ' + editor
+    await name.fill(value)
+    const editorURL = page.url()
+    await page.goBack()
+    await expect(overview).toBeVisible()
+    await expect.poll(() => new URL(page.url()).hash).toBe('')
+    await page.goForward()
+    await expect(page).toHaveURL(editorURL)
+    await expect(name).toHaveValue(value)
+    await page
+      .getByRole('navigation', { name: 'Main navigation' })
+      .getByRole('link', { name: 'Brew journal' })
+      .click()
+    await expect(page).toHaveURL(/#\/history$/)
+    await page.goBack()
+    await expect(name).toHaveValue(value)
+    await page.keyboard.press('Escape')
     await expect(page).toHaveURL(/#\/recipes$/)
-    expect(asked).toEqual(
-      Array(exits.length + 1).fill(`Leave this ${question} without saving your changes?`)
-    )
+    await page.goBack()
+    await expect(name).toHaveValue(value)
+    await page.reload()
+    await expect(name).toHaveValue(value)
+    expect(writes).toEqual([])
+    expect(dialogs).toEqual([])
   })
+}
 
-test('cancelling browser Back keeps the place in a long recipe', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 })
-  await page.goto('/#/recipes')
-  await page.getByRole('link', { name: 'Weekend Pale' }).click()
-  const name = page.getByLabel('Recipe name', { exact: true })
-  await name.fill('Unsaved change')
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        addEventListener('scroll', () => resolve(), { once: true })
-        scrollTo(0, 700)
-      })
-  )
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const asked = page.waitForEvent('dialog').then((dialog) => dialog.dismiss())
-    await page.evaluate(() => history.back())
-    await asked
-    await expect(page).toHaveURL(/weekend-pale$/)
-    await expect(name).toHaveValue('Unsaved change')
-    // The browser can move the page just after the question closes.
-    await page.waitForTimeout(300)
-    expect(await page.evaluate(() => scrollY)).toBe(700)
-  }
-})
-
-test('leaving an unchanged, saved, duplicated or deleted recipe asks nothing', async ({ page }) => {
-  const asked: string[] = []
-  page.on('dialog', async (dialog) => {
-    asked.push(dialog.message())
-    await dialog.accept()
-  })
-  const recipes = page
-    .getByRole('navigation', { name: 'Main navigation' })
-    .getByRole('link', { name: /^Recipes/ })
-  for (const path of [
-    'new',
-    'new?mode=batch',
-    'new?mode=program&model=pico-s',
-    'new?mode=program&model=z',
-    'weekend-pale',
-  ]) {
-    await page.goto('/#/recipes/' + path)
-    await expect(page.getByLabel(/^(Recipe|Program) name$/)).toBeVisible()
-    await recipes.click()
-    await expect(page.getByLabel('Select Weekend Pale')).toBeVisible()
-  }
+test('discards a local recipe without changing the library record', async ({ page, request }) => {
+  const record = await (await request.get('/api/v1/recipes/weekend-pale')).json()
   await page.goto('/#/recipes/weekend-pale')
   const name = page.getByLabel('Recipe name', { exact: true })
-  await name.fill('Carried into the copy')
+  await name.fill('A draft I intend to discard')
+  await page.reload()
+  await expect(name).toHaveValue('A draft I intend to discard')
+  const discard = page.getByRole('button', { name: 'Discard draft', exact: true })
+  await discard.click()
+  await expect(name).toHaveValue(record.name)
+  await page.reload()
+  await expect(name).toHaveValue(record.name)
+  await expect(discard).toHaveCount(0)
+  expect(await (await request.get('/api/v1/recipes/weekend-pale')).json()).toEqual(record)
+})
+
+test('a second tab can fork an existing draft and both tabs survive reload', async ({
+  page,
+  context,
+}) => {
+  await page.goto('/#/recipes/weekend-pale')
+  const firstName = page.getByLabel('Recipe name', { exact: true })
+  await firstName.fill('First tab draft')
+  const other = await context.newPage()
+  await other.goto('/#/recipes/weekend-pale')
+  const secondName = other.getByLabel('Recipe name', { exact: true })
+  await expect(secondName).toHaveValue('First tab draft')
+  await secondName.fill('Second tab draft')
+  await page.reload()
+  await other.reload()
+  await expect(firstName).toHaveValue('First tab draft')
+  await expect(secondName).toHaveValue('Second tab draft')
+  await other.close()
+})
+
+test('a recipe draft survives closing its tab', async ({ page, context }) => {
+  await page.goto('/#/recipes/weekend-pale')
+  await page.getByLabel('Recipe name', { exact: true }).fill('Copper pale ale')
+  await page.close()
+  const reopened = await context.newPage()
+  await reopened.goto('/#/recipes')
+  const drafts = reopened.getByRole('region', { name: 'Recipe drafts on this browser' })
+  await drafts.getByRole('link', { name: /Copper pale ale/ }).click()
+  await expect(reopened.getByLabel('Recipe name', { exact: true })).toHaveValue('Copper pale ale')
+  await reopened.close()
+})
+
+test('a copied recipe survives a reload and Save clears its draft', async ({ page, request }) => {
+  await page.goto('/#/recipes/weekend-pale')
+  const name = page.getByLabel('Recipe name', { exact: true })
+  await name.fill('Saturday test batch')
   await page.getByRole('button', { name: 'Duplicate recipe' }).click()
-  await expect(name).toHaveValue('Carried into the copy — copy')
+  await expect(name).toHaveValue('Saturday test batch — copy')
+  await page.reload()
+  await expect(name).toHaveValue('Saturday test batch — copy')
   await page.getByRole('button', { name: 'Save recipe' }).click()
   await expect(page).toHaveURL(/#\/recipes\/(?!new)[^/?]+$/)
-  await recipes.click()
-  await page.getByRole('link', { name: 'Carried into the copy — copy' }).click()
-  await name.fill('Deleted with changes')
-  await page.getByRole('button', { name: 'Delete recipe' }).click()
-  await page.getByRole('dialog').getByRole('button', { name: 'Delete recipe' }).click()
-  await expect(page).toHaveURL(/#\/recipes$/)
-  expect(asked).toEqual([])
+  const savedPath = '/api/v1/recipes/' + new URL(page.url()).hash.split('/').at(-1)
+  try {
+    expect((await (await request.get(savedPath)).json()).name).toBe('Saturday test batch — copy')
+    await page.reload()
+    await expect(name).toHaveValue('Saturday test batch — copy')
+    await expect(page.getByRole('button', { name: 'Discard draft', exact: true })).toHaveCount(0)
+    await page.goBack()
+    await expect(name).not.toHaveValue('Saturday test batch — copy')
+  } finally {
+    await request.delete(savedPath, { headers: { 'X-CSRF-Token': 'demo' } })
+  }
 })
 
 test('guide saves a Z recipe with correctly timed hop bins and a deployable preview', async ({
@@ -716,7 +726,6 @@ test('model-specific authoring preserves Z Program Maker routes, operator pauses
   await expect(page.getByLabel('Use PicoPak adjunct compartments')).toHaveCount(0)
   await page.goto('/#/recipes/new')
   await page.getByLabel('Brewer', { exact: true }).selectOption('z')
-  page.once('dialog', async (dialog) => dialog.accept())
   await page.getByRole('button', { name: 'Open Z Program Maker' }).click()
   await page.getByRole('button', { name: 'Load sample' }).click()
   await page.getByLabel('Program name', { exact: true }).fill('Route and pause')

@@ -148,7 +148,9 @@ for (const viewport of [
     await page.getByLabel('Model', { exact: true }).selectOption('subscription-model')
     await page.getByLabel('Enable the brew assistant').check()
     await page.getByRole('button', { name: 'Save assistant settings' }).click()
-    await expect(page.getByText('Brew assistant settings saved.', { exact: true }).last()).toBeVisible()
+    await expect(
+      page.getByText('Brew assistant settings saved.', { exact: true }).last()
+    ).toBeVisible()
     expect(saved).toMatchObject({
       provider: 'openai',
       auth_mode: 'subscription',
@@ -174,13 +176,15 @@ for (const viewport of [
       await assistant.getByRole('button', { name: 'Ask the assistant' }).click()
       await expect(assistant.getByText('A recipe from your configured subscription.')).toBeVisible()
       await assistant.getByRole('button', { name: 'Review in recipe editor' }).click()
-      await expect(page).toHaveURL(/#\/recipes\/new$/)
+      await expect(page).toHaveURL(/#\/recipes\/new(?:\?.*)?$/)
       await expect(page.getByLabel('Recipe name', { exact: true })).toHaveValue(
         'Subscription pale ale'
       )
-      const question = page.waitForEvent('dialog').then((dialog) => dialog.accept())
+      await page.reload()
+      await expect(page.getByLabel('Recipe name', { exact: true })).toHaveValue(
+        'Subscription pale ale'
+      )
       await page.goto('/#/settings')
-      await question
     }
     await createRecipe('openai', 'subscription-model')
 
@@ -197,7 +201,9 @@ for (const viewport of [
     )
     await page.getByLabel('Model', { exact: true }).selectOption('sonnet')
     await page.getByRole('button', { name: 'Save assistant settings' }).click()
-    await expect(page.getByText('Brew assistant settings saved.', { exact: true }).last()).toBeVisible()
+    await expect(
+      page.getByText('Brew assistant settings saved.', { exact: true }).last()
+    ).toBeVisible()
     await createRecipe('anthropic', 'sonnet')
     expect(assistRequests).toEqual([
       { mode: 'recipe', prompt: 'Create a pale ale' },
