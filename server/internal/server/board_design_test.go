@@ -1,9 +1,13 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -45,9 +49,78 @@ func TestBoardDesignIsCheckedSavedAndShownToGuests(t *testing.T) {
 		}
 	}
 	var standard tapList
+	if body := f.call("PUT", "/taps/design", map[string]any{"revision": list.Revision}, 422, nil); !strings.Contains(body, "invalid_design") {
+		t.Fatalf("missing design: %s", body)
+	}
+	var owner tapListView
+	f.call("GET", "/taps", nil, 200, &owner)
+	if owner.Revision != list.Revision || !reflect.DeepEqual(owner.Design, list.Design) {
+		t.Fatalf("rejected design changed the owner's saved look: %+v", owner.tapList)
+	}
+	status, after := request(t, &http.Client{}, "GET", f.url+"/tap-board", "", nil, nil)
+	if status != 200 || !bytes.Equal(after, body) {
+		t.Fatalf("rejected design changed the published board: %d %s", status, after)
+	}
 	f.call("PUT", "/taps/design", BoardDesignInput{nil, list.Revision}, 200, &standard)
-	if standard.Design != nil {
-		t.Fatalf("standard look kept a design: %+v", standard.Design)
+	if standard.Design != nil || standard.Revision != list.Revision+1 {
+		t.Fatalf("explicit reset: %+v", standard)
+	}
+}
+
+func TestGuestBoardOmitsHiddenBeerFields(t *testing.T) {
+	f := newTapFixture(t)
+	list := f.setup(3, true)
+	want := []map[string]any{
+		{"name": "Porter", "brewery": "Garage", "style": "Brown porter", "description": "Malty", "abv": 4.9, "ibu": 0.0},
+		{"name": "Pale", "brewery": "", "style": "", "description": "", "abv": nil, "ibu": nil},
+	}
+	for i, beer := range want {
+		input := maps.Clone(beer)
+		input["state"] = "ready"
+		var k keg
+		f.call("POST", "/kegs", input, 201, &k)
+		f.call("PUT", fmt.Sprintf("/taps/%d", i+1), TapChangeInput{KegID: k.ID, KegRevision: k.Revision}, 200, nil)
+	}
+	var saved struct{ Kegs json.RawMessage }
+	f.call("GET", "/taps", nil, 200, &saved)
+
+	for _, hidden := range [][]string{{"brewery"}, {"style"}, {"description"}, {"abv"}, {"ibu"}, {"brewery", "style", "description", "abv", "ibu"}, nil} {
+		var design *boardDesign
+		if hidden != nil {
+			d := standardBoardDesign()
+			d.Hidden = hidden
+			design = &d
+		}
+		f.call("PUT", "/taps/design", BoardDesignInput{design, list.Revision}, 200, &list)
+		status, data := request(t, &http.Client{}, "GET", f.url+"/tap-board", "", nil, nil)
+		var board struct {
+			Taps []struct {
+				Tap      int
+				Beer     map[string]any
+				TappedAt *string `json:"tapped_at"`
+			}
+		}
+		if err := json.Unmarshal(data, &board); err != nil || status != 200 || len(board.Taps) != 3 {
+			t.Fatalf("guest read: %d %s", status, data)
+		}
+		for i, beer := range want {
+			visible := maps.Clone(beer)
+			for _, field := range hidden {
+				delete(visible, field)
+			}
+			tap := board.Taps[i]
+			if tap.Tap != i+1 || tap.TappedAt == nil || !reflect.DeepEqual(tap.Beer, visible) {
+				t.Fatalf("hidden %v, tap %d: got %+v, want %v", hidden, i+1, tap, visible)
+			}
+		}
+		if empty := board.Taps[2]; empty.Tap != 3 || empty.Beer != nil || empty.TappedAt != nil {
+			t.Fatalf("empty tap: %+v", empty)
+		}
+		var owner struct{ Kegs json.RawMessage }
+		f.call("GET", "/taps", nil, 200, &owner)
+		if !bytes.Equal(owner.Kegs, saved.Kegs) {
+			t.Fatalf("hidden %v changed the owner's keg records: %s", hidden, owner.Kegs)
+		}
 	}
 }
 

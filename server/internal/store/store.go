@@ -3,6 +3,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -125,12 +126,20 @@ func key(kind, id string) error {
 }
 
 func (s *Store) Get(kind, id string, dst any) (int64, error) {
+	return getRecord(context.Background(), s.db, kind, id, dst)
+}
+
+type recordReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func getRecord(ctx context.Context, reader recordReader, kind, id string, dst any) (int64, error) {
 	if err := key(kind, id); err != nil {
 		return 0, err
 	}
 	var payload []byte
 	var version int64
-	err := s.db.QueryRow("SELECT version,payload FROM records WHERE kind=? AND id=?", kind, id).Scan(&version, &payload)
+	err := reader.QueryRowContext(ctx, "SELECT version,payload FROM records WHERE kind=? AND id=?", kind, id).Scan(&version, &payload)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
 	}

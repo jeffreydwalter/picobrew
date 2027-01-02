@@ -1,4 +1,4 @@
-import type { Brew, Keg, KegBeer } from '../types'
+import type { Brew, GuestBeer, Keg } from '../types'
 import { formatNumber } from './recipeDisplay'
 
 export const kegStates: Record<Keg['state'], string> = {
@@ -14,10 +14,10 @@ export function canFillKeg(brew: Brew) {
     brew.state !== 'recording'
   )
 }
-export function beerSource(beer: KegBeer) {
+export function beerSource(beer: GuestBeer) {
   return [beer.brewery, beer.style].filter(Boolean).join(' · ')
 }
-export function beerMeasurements(beer: KegBeer) {
+export function beerMeasurements(beer: GuestBeer) {
   return [
     beer.abv != null && `${formatNumber(beer.abv)}% ABV`,
     beer.ibu != null && `${formatNumber(beer.ibu)} IBU`,

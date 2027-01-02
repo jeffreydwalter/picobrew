@@ -373,11 +373,13 @@ export interface BoardDesign {
   colors: Record<'background' | 'surface' | 'text' | 'muted' | 'accent' | 'line', string>
   hidden: ('brewery' | 'style' | 'description' | 'abv' | 'ibu')[]
 }
+export type GuestBeer = Pick<KegBeer, 'name'> &
+  Partial<Pick<KegBeer, BoardDesign['hidden'][number]>>
 export interface TapBoard {
   name: string
   demo: boolean
   design?: BoardDesign
-  taps: { tap: number; beer: KegBeer | null; tapped_at: string | null }[]
+  taps: { tap: number; beer: GuestBeer | null; tapped_at: string | null }[]
 }
 export interface Brew {
   group_id?: string

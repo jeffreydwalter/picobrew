@@ -86,7 +86,7 @@ var endpoints = []endpoint{
 	{"GET", "/taps", "Read the tap list and its kegs", nil},
 	{"PUT", "/taps", "Save the tap count, name on the guest board and guest board setting", map[string]any{"name": "Garage taps", "taps": 3, "guest_board": false, "revision": 0}},
 	{"PUT", "/taps/design", "Save the guest board design, or null for the standard look", map[string]any{"design": standardBoardDesign(), "revision": 1}},
-	{"PUT", "/taps/{tap}", "Put a ready keg on one tap, take its current keg off, or both", map[string]any{"keg_id": "ready-keg", "keg_revision": 1, "current_keg_id": "current-keg", "current_keg": "finished"}},
+	{"PUT", "/taps/{tap}", "Put a ready keg on one tap, take its current keg off, or both", map[string]any{"keg_id": "ready-keg", "keg_revision": 1, "current_keg_id": "current-keg", "current_keg_revision": 2, "current_keg": "finished"}},
 	{"POST", "/kegs", "Add a serving keg, optionally filled from a finished brew", map[string]any{"name": "Weekend Pale", "style": "American Pale Ale", "state": "conditioning", "abv": nil, "liters": 9.5, "filled_on": "2026-01-02", "revision": 0}},
 	{"PUT", "/kegs/{id}", "Edit a keg using its current revision", map[string]any{"name": "Weekend Pale", "style": "American Pale Ale", "state": "ready", "abv": 5.1, "liters": 9.5, "filled_on": "2026-01-02", "revision": 1}},
 	{"DELETE", "/kegs/{id}", "Remove a keg that is not on tap (?revision=N)", nil},
@@ -289,12 +289,15 @@ func buildSchemas() schemaMap {
 	design := r.properties("boardDesign")
 	for field, choices := range boardChoices {
 		if field == "hidden" {
-			design[field] = schemaMap{"type": "array", "uniqueItems": true, "items": schemaMap{"type": "string", "enum": choices}, "description": "Parts guests do not see."}
+			design[field] = schemaMap{"type": "array", "uniqueItems": true, "items": schemaMap{"type": "string", "enum": choices}, "description": "Beer fields omitted from each guest tap-board entry."}
 		} else {
 			design[field] = schemaMap{"type": "string", "enum": choices}
 		}
 	}
 	r.values["BoardDesignInput"] = schemaObject(r.properties("BoardDesignInput"), "design", "revision")
+	for _, field := range []string{"brewery", "style", "description"} {
+		r.properties("guestBeer")[field] = stringSchema()
+	}
 	for field := range r.properties("boardColors") {
 		r.properties("boardColors")[field] = schemaMap{"type": "string", "pattern": boardColor.String()}
 	}
@@ -306,6 +309,8 @@ func buildSchemas() schemaMap {
 	r.values["KegInput"] = schemaObject(r.properties("KegInput"), "name", "state", "revision")
 	r.properties("TapChangeInput")["keg_id"] = schemaMap{"type": "string", "description": "Ready keg to put on. Empty takes the current keg off."}
 	r.properties("TapChangeInput")["current_keg_id"] = schemaMap{"type": "string", "description": "Keg shown on this tap when the change was reviewed. Empty when the tap has no keg."}
+	r.properties("TapChangeInput")["keg_revision"] = schemaMap{"type": "integer", "minimum": 0, "description": "Revision of the ready keg when reviewed. Required when keg_id is set."}
+	r.properties("TapChangeInput")["current_keg_revision"] = schemaMap{"type": "integer", "minimum": 0, "description": "Revision of the outgoing keg when reviewed. Required when current_keg_id is set. Omit or send zero for an empty tap."}
 	r.properties("TapChangeInput")["current_keg"] = schemaMap{"type": "string", "enum": []string{"finished", "ready"}, "description": "Required when a keg comes off this tap."}
 	r.properties("KegInput")["id"] = schemaMap{"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Optional when adding a keg. Repeating a request with the same ID returns the saved keg."}
 	r.values["TapChangeInput"] = schemaObject(r.properties("TapChangeInput"), "keg_id", "current_keg_id")
@@ -1127,7 +1132,7 @@ func operationResponses(e endpoint, public, requiresJSON bool) schemaMap {
 		}
 	case "/taps/design":
 		statuses[409] = "The tap list changed, or no taps are set up."
-		statuses[422] = "A value is outside the template, or guests could not read the text."
+		statuses[422] = "Include a complete design with readable colors, or explicitly send null to restore the standard look."
 	case "/taps/{tap}":
 		statuses[404] = "The tap or selected keg does not exist."
 		statuses[409] = "The tap or keg changed since review, or the keg is not ready."

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -74,7 +75,8 @@ func TestTapChangesKeepOneKegOnEachTap(t *testing.T) {
 		{"unknown keg", "/taps/2", TapChangeInput{KegID: "missing"}, 404},
 		{"nothing to change", "/taps/2", TapChangeInput{}, 422},
 		{"current keg not reviewed", "/taps/1", TapChangeInput{KegID: second.ID, KegRevision: 1}, 409},
-		{"current keg outcome missing", "/taps/1", TapChangeInput{KegID: second.ID, KegRevision: 1, CurrentKegID: first.ID}, 422},
+		{"current keg revision missing", "/taps/1", TapChangeInput{CurrentKegID: first.ID, CurrentKeg: "finished"}, 409},
+		{"current keg outcome missing", "/taps/1", TapChangeInput{KegID: second.ID, KegRevision: 1, CurrentKegID: first.ID, CurrentKegRevision: on.Revision}, 422},
 		{"tap past the count", "/taps/3", TapChangeInput{KegID: second.ID, KegRevision: 1}, 404},
 		{"tap zero", "/taps/0", TapChangeInput{KegID: second.ID, KegRevision: 1}, 404},
 	} {
@@ -89,7 +91,7 @@ func TestTapChangesKeepOneKegOnEachTap(t *testing.T) {
 			}
 		})
 	}
-	f.call("PUT", "/taps/1", TapChangeInput{KegID: second.ID, KegRevision: 1, CurrentKegID: first.ID, CurrentKeg: "finished"}, 200, &view)
+	f.call("PUT", "/taps/1", TapChangeInput{KegID: second.ID, KegRevision: 1, CurrentKegID: first.ID, CurrentKegRevision: on.Revision, CurrentKeg: "finished"}, 200, &view)
 	if on = kegOnTap(view.Kegs, 1); on == nil || on.ID != second.ID {
 		t.Fatalf("swap: %+v", view.Kegs)
 	}
@@ -97,7 +99,7 @@ func TestTapChangesKeepOneKegOnEachTap(t *testing.T) {
 	if _, err := f.s.db.Get(kegKind, first.ID, &stored); err != nil || stored.State != "finished" || stored.Tap != 0 || stored.FinishedAt == nil || stored.TappedAt == nil {
 		t.Fatalf("finished keg: %+v %v", stored, err)
 	}
-	f.call("PUT", "/taps/1", TapChangeInput{CurrentKegID: second.ID, CurrentKeg: "ready"}, 200, nil)
+	f.call("PUT", "/taps/1", TapChangeInput{CurrentKegID: second.ID, CurrentKegRevision: on.Revision, CurrentKeg: "ready"}, 200, nil)
 	var empty tapListView
 	f.call("GET", "/taps", nil, 200, &empty)
 	if kegOnTap(empty.Kegs, 1) != nil {
@@ -106,6 +108,42 @@ func TestTapChangesKeepOneKegOnEachTap(t *testing.T) {
 	if _, err := f.s.db.Get(kegKind, second.ID, &stored); err != nil || stored.State != "ready" || stored.TappedAt == nil {
 		t.Fatalf("returned keg: %+v %v", stored, err)
 	}
+}
+
+func TestStaleChangeCannotFinishOrSwapRetappedKeg(t *testing.T) {
+	f := newTapFixture(t)
+	f.setup(1, false)
+	outgoing, incoming := f.keg("Porter", "ready"), f.keg("Pale", "ready")
+	f.call("PUT", "/taps/1", TapChangeInput{KegID: outgoing.ID, KegRevision: outgoing.Revision}, 200, nil)
+	var reviewed tapListView
+	f.call("GET", "/taps", nil, 200, &reviewed)
+	on := kegOnTap(reviewed.Kegs, 1)
+	if on == nil {
+		t.Fatal("reviewed tap is empty")
+	}
+	finish := TapChangeInput{CurrentKegID: on.ID, CurrentKegRevision: on.Revision, CurrentKeg: "finished"}
+	swap := finish
+	swap.KegID, swap.KegRevision = incoming.ID, incoming.Revision
+
+	// Another operator removes the same keg and puts it back.
+	f.call("PUT", "/taps/1", TapChangeInput{CurrentKegID: on.ID, CurrentKegRevision: on.Revision, CurrentKeg: "ready"}, 200, nil)
+	f.call("PUT", "/taps/1", TapChangeInput{KegID: on.ID, KegRevision: on.Revision + 1}, 200, nil)
+	var retapped tapListView
+	f.call("GET", "/taps", nil, 200, &retapped)
+	for _, change := range []TapChangeInput{finish, swap} {
+		f.call("PUT", "/taps/1", change, 409, nil)
+		var after tapListView
+		f.call("GET", "/taps", nil, 200, &after)
+		if !reflect.DeepEqual(after.Kegs, retapped.Kegs) {
+			t.Fatalf("stale request changed the kegs: before %+v, after %+v", retapped.Kegs, after.Kegs)
+		}
+	}
+	current := kegOnTap(retapped.Kegs, 1)
+	if current == nil || current.ID != on.ID || current.Revision <= on.Revision {
+		t.Fatalf("re-tapped keg: %+v", current)
+	}
+	swap.CurrentKegRevision = current.Revision
+	f.call("PUT", "/taps/1", swap, 200, nil)
 }
 
 func TestTapListSetupProtectsConnectedKegsAndEdits(t *testing.T) {
@@ -131,7 +169,7 @@ func TestTapListSetupProtectsConnectedKegsAndEdits(t *testing.T) {
 	if k.Tap != 2 || k.TappedAt == nil || k.ABV == nil || *k.ABV != 5.8 {
 		t.Fatalf("editing details moved the keg: %+v", k)
 	}
-	f.call("PUT", "/taps/2", TapChangeInput{CurrentKegID: k.ID, CurrentKeg: "finished"}, 200, nil)
+	f.call("PUT", "/taps/2", TapChangeInput{CurrentKegID: k.ID, CurrentKegRevision: k.Revision, CurrentKeg: "finished"}, 200, nil)
 	f.call("PUT", "/taps", list, 200, &list)
 	f.call("DELETE", "/kegs/"+k.ID+"?revision=3", nil, 409, nil)
 	f.call("DELETE", "/kegs/"+k.ID+"?revision=4", nil, 200, nil)
@@ -355,7 +393,7 @@ func TestKegKeepsTheDayItWasFirstTapped(t *testing.T) {
 	if err := f.s.db.PutAll(k.write()); err != nil {
 		t.Fatal(err)
 	}
-	f.call("PUT", "/taps/1", TapChangeInput{CurrentKegID: k.ID, CurrentKeg: "finished"}, 200, nil)
+	f.call("PUT", "/taps/1", TapChangeInput{CurrentKegID: k.ID, CurrentKegRevision: k.Revision, CurrentKeg: "finished"}, 200, nil)
 	f.call("PUT", "/kegs/"+k.ID, map[string]any{"name": "Porter", "state": "ready", "revision": 4}, 200, &k)
 	if k.FinishedAt != nil {
 		t.Fatalf("still finished: %+v", k)

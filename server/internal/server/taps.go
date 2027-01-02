@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"reflect"
@@ -36,7 +37,7 @@ type tapList struct {
 	Revision int64        `json:"revision"`
 }
 
-// kegBeer is what a guest can read. Unknown measurements stay null.
+// kegBeer holds the owner's beer details. Unknown measurements stay null.
 type kegBeer struct {
 	Name        string   `json:"name"`
 	Brewery     string   `json:"brewery"`
@@ -69,9 +70,42 @@ type tapListView struct {
 }
 type tapBoardEntry struct {
 	Tap      int        `json:"tap"`
-	Beer     *kegBeer   `json:"beer"`
+	Beer     *guestBeer `json:"beer"`
 	TappedAt *time.Time `json:"tapped_at"`
 }
+
+// Hidden fields are absent. For measurements the outer pointer controls
+// visibility, while a nil inner pointer records a visible but unknown value.
+type guestBeer struct {
+	Name        string    `json:"name"`
+	Brewery     *string   `json:"brewery,omitempty"`
+	Style       *string   `json:"style,omitempty"`
+	Description *string   `json:"description,omitempty"`
+	ABV         **float64 `json:"abv,omitempty"`
+	IBU         **float64 `json:"ibu,omitempty"`
+}
+
+func (b *kegBeer) forGuests(design *boardDesign) *guestBeer {
+	beer := &guestBeer{Name: b.Name, Brewery: &b.Brewery, Style: &b.Style, Description: &b.Description, ABV: &b.ABV, IBU: &b.IBU}
+	if design != nil {
+		for _, field := range design.Hidden {
+			switch field {
+			case "brewery":
+				beer.Brewery = nil
+			case "style":
+				beer.Style = nil
+			case "description":
+				beer.Description = nil
+			case "abv":
+				beer.ABV = nil
+			case "ibu":
+				beer.IBU = nil
+			}
+		}
+	}
+	return beer
+}
+
 type tapBoard struct {
 	Name   string          `json:"name"`
 	Demo   bool            `json:"demo"`
@@ -79,12 +113,17 @@ type tapBoard struct {
 	Taps   []tapBoardEntry `json:"taps"`
 }
 
-func (s *Server) loadTapList() (tapList, []keg, error) {
+type tapRecordReader interface {
+	Get(kind, id string, dst any) (int64, error)
+	List(kind string) ([]json.RawMessage, error)
+}
+
+func loadTapList(records tapRecordReader) (tapList, []keg, error) {
 	var list tapList
-	if _, err := s.db.Get(tapListKind, tapListID, &list); err != nil && !errors.Is(err, store.ErrNotFound) {
+	if _, err := records.Get(tapListKind, tapListID, &list); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return list, nil, err
 	}
-	kegs, err := listRecords[keg](s, kegKind)
+	kegs, err := decodeRecords[keg](records.List(kegKind))
 	slices.SortStableFunc(kegs, func(a, b keg) int { return b.CreatedAt.Compare(a.CreatedAt) })
 	return list, kegs, err
 }
@@ -100,7 +139,7 @@ func kegOnTap(kegs []keg, tap int) *keg {
 func (s *Server) tapList(w http.ResponseWriter, r *http.Request) {
 	s.tapMu.Lock()
 	defer s.tapMu.Unlock()
-	list, kegs, err := s.loadTapList()
+	list, kegs, err := loadTapList(s.db)
 	if err != nil {
 		s.storeError(w, err)
 		return
@@ -147,7 +186,7 @@ func (s *Server) changeTap(w http.ResponseWriter, r *http.Request) {
 	}
 	s.tapMu.Lock()
 	defer s.tapMu.Unlock()
-	list, kegs, err := s.loadTapList()
+	list, kegs, err := loadTapList(s.db)
 	if err != nil {
 		s.storeError(w, err)
 		return
@@ -160,10 +199,11 @@ func (s *Server) changeTap(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	current := kegOnTap(kegs, tap)
 	currentID := ""
+	var currentRevision int64
 	if current != nil {
-		currentID = current.ID
+		currentID, currentRevision = current.ID, current.Revision
 	}
-	if in.CurrentKegID != currentID {
+	if in.CurrentKegID != currentID || in.CurrentKegRevision != currentRevision {
 		s.fail(w, 409, "tap_changed", "The keg on this tap changed. Review it and try again")
 		return
 	}
@@ -215,10 +255,11 @@ func (s *Server) changeTap(w http.ResponseWriter, r *http.Request) {
 }
 
 type TapChangeInput struct {
-	KegID        string `json:"keg_id"`
-	KegRevision  int64  `json:"keg_revision,omitempty"`
-	CurrentKegID string `json:"current_keg_id"`
-	CurrentKeg   string `json:"current_keg,omitempty"`
+	KegID              string `json:"keg_id"`
+	KegRevision        int64  `json:"keg_revision,omitempty"`
+	CurrentKegID       string `json:"current_keg_id"`
+	CurrentKegRevision int64  `json:"current_keg_revision,omitempty"`
+	CurrentKeg         string `json:"current_keg,omitempty"`
 }
 type KegInput struct {
 	kegDetails
@@ -381,7 +422,13 @@ func (s *Server) kegBrew(w http.ResponseWriter, id string) bool {
 // guestTapBoard is public once the owner turns it on. It returns only what a
 // guest reads beside the taps.
 func (s *Server) guestTapBoard(w http.ResponseWriter, r *http.Request) {
-	list, kegs, err := s.loadTapList()
+	var list tapList
+	var kegs []keg
+	err := s.db.ReadSnapshot(r.Context(), func(snapshot *store.Snapshot) error {
+		var err error
+		list, kegs, err = loadTapList(snapshot)
+		return err
+	})
 	if err != nil {
 		s.storeError(w, err)
 		return
@@ -394,7 +441,7 @@ func (s *Server) guestTapBoard(w http.ResponseWriter, r *http.Request) {
 	for i := range board.Taps {
 		board.Taps[i].Tap = i + 1
 		if k := kegOnTap(kegs, i+1); k != nil {
-			board.Taps[i].Beer, board.Taps[i].TappedAt = &k.kegBeer, k.TappedAt
+			board.Taps[i].Beer, board.Taps[i].TappedAt = k.kegBeer.forGuests(list.Design), k.TappedAt
 		}
 	}
 	s.json(w, 200, board)

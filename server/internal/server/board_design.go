@@ -75,6 +75,9 @@ func (c *boardColors) all() []*string {
 
 // check reports the first value outside the template.
 func (d *boardDesign) check() string {
+	if d.Layout == "" {
+		return "Include a complete board design with its layout and other settings"
+	}
 	for _, item := range []struct{ field, value string }{
 		{"layout", d.Layout}, {"font", d.Font}, {"text_size", d.TextSize},
 		{"tap_numbers", d.TapNumbers}, {"borders", d.Borders}, {"pattern", d.Pattern},
@@ -181,7 +184,9 @@ func contrast(color string, backs ...string) float64 {
 
 // saveBoardDesign publishes one design, or the standard look when it is null.
 func (s *Server) saveBoardDesign(w http.ResponseWriter, r *http.Request) {
-	var in BoardDesignInput
+	// Omission leaves an incomplete design for validation. Only JSON null
+	// clears the pointer and restores the standard look.
+	in := BoardDesignInput{Design: &boardDesign{}}
 	if !s.decode(w, r, &in) {
 		return
 	}
@@ -197,7 +202,7 @@ func (s *Server) saveBoardDesign(w http.ResponseWriter, r *http.Request) {
 	}
 	s.tapMu.Lock()
 	defer s.tapMu.Unlock()
-	list, _, err := s.loadTapList()
+	list, _, err := loadTapList(s.db)
 	if err != nil {
 		s.storeError(w, err)
 		return
@@ -228,7 +233,7 @@ type BoardDesignInput struct {
 // boardAIContext is all the assistant gets besides the request. Colors and
 // layout do not need the beers, so they stay in the Hub.
 func (s *Server) boardAIContext(base boardDesign) (map[string]any, error) {
-	list, _, err := s.loadTapList()
+	list, _, err := loadTapList(s.db)
 	return map[string]any{"design": base, "taps": list.Taps, "choices": boardChoices}, err
 }
 

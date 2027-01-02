@@ -402,7 +402,7 @@ function TapDialog({
           keg_id: next?.id || '',
           keg_revision: next?.revision || 0,
           current_keg_id: current?.id || '',
-          ...(current && { current_keg: outcome }),
+          ...(current && { current_keg: outcome, current_keg_revision: current.revision }),
         },
       })
     } catch (error) {

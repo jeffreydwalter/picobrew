@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useHub } from '../context'
-import type { Brew, Keg, TapList } from '../types'
+import type { Brew, Keg, Recipe, TapList } from '../types'
 import { api, APIError, errorMessage } from '../lib/api'
 import { canFillKeg, kegStates, newKegID } from '../lib/taps'
 import { dateLabel } from '../lib/utils'
@@ -47,6 +47,8 @@ type KegDraft = {
   id: string
   opened: KegForm
   form: KegForm
+  followBrewStyle?: boolean
+  attemptedCreate?: boolean
 }
 
 function isKegForm(value: unknown): value is KegForm {
@@ -74,9 +76,38 @@ function mergeKeg(opened: KegForm, typed: KegForm, latest: KegForm) {
   }
 }
 
+// A brew without a recorded revision has no reliable style suggestion.
+function useBrewStyle(brew: Brew | undefined, recipes: Recipe[]) {
+  const id = brew?.recipe_id
+  const revision = brew?.recipe_revision
+  const current = recipes.find((recipe) => recipe.id === id && recipe.revision === revision)
+  const archiveID = id && revision && revision > 0 && !current ? id : ''
+  const [archive, setArchive] = useState<{ id: string; recipes: Recipe[] }>()
+  useEffect(() => {
+    if (!archiveID) return
+    const controller = new AbortController()
+    api<Recipe[]>(`/recipes/${encodeURIComponent(archiveID)}/revisions`, {
+      signal: controller.signal,
+    })
+      .then((recipes) => {
+        if (!controller.signal.aborted) setArchive({ id: archiveID, recipes })
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setArchive({ id: archiveID, recipes: [] })
+      })
+    return () => controller.abort()
+  }, [archiveID])
+  if (!id || !revision || revision < 1) return ''
+  if (current) return current.style || ''
+  if (archive?.id !== id) return undefined
+  return (
+    archive.recipes.find((recipe) => recipe.id === id && recipe.revision === revision)?.style || ''
+  )
+}
+
 export function KegDialog({
   keg,
-  brew,
+  brew: initialBrew,
   onClose,
   onSaved,
 }: {
@@ -86,28 +117,48 @@ export function KegDialog({
   onSaved: () => void
 }) {
   const hub = useHub()
-  function brewStyle(value?: Brew) {
-    return hub.recipes.find((recipe) => recipe.id === value?.recipe_id)?.style || ''
-  }
+  // The journal polls while this dialog is open. Keep its reviewed recipe link.
+  const [brew] = useState(initialBrew)
+  const [followBrewStyle, setFollowBrewStyle] = useState(!keg)
   const [newID, setNewID] = useState(newKegID)
   const [attemptedCreate, setAttemptedCreate] = useState(false)
   const [revision, setRevision] = useState(keg?.revision || 0)
   const [opened, setOpened] = useState(() => {
     const baseline = kegForm(keg)
-    return brew
-      ? { ...baseline, brew_id: brew.id, name: brew.recipe_name || '', style: brewStyle(brew) }
-      : baseline
+    return brew ? { ...baseline, brew_id: brew.id, name: brew.recipe_name || '' } : baseline
   })
   const [form, setForm] = useState(opened)
+  const source = keg ? undefined : brew || hub.brews.find((item) => item.id === form.brew_id)
+  const suggestedStyle = useBrewStyle(source, hub.recipes)
+  // A submitted draft retains its exact values and ID across an uncertain reply.
+  const automaticStyle = followBrewStyle && !attemptedCreate
+  const values = automaticStyle ? { ...form, style: suggestedStyle || '' } : form
+  const baseline = brew ? { ...opened, style: suggestedStyle || '' } : opened
+  const loadingStyle = automaticStyle && suggestedStyle === undefined
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const alert = useRef<HTMLDivElement>(null)
-  const dirty = attemptedCreate || kegFields.some((field) => opened[field] !== form[field])
+  const dirty =
+    attemptedCreate ||
+    (!keg && !followBrewStyle && suggestedStyle === undefined) ||
+    kegFields.some((field) => baseline[field] !== values[field])
   const draft = useAuthoringDraft<KegDraft>({
     scope: 'keg',
     record: keg?.id || (brew ? `new:brew:${brew.id}` : 'new:manual'),
-    revision: keg ? revision : JSON.stringify([opened.brew_id, opened.name, opened.style]),
-    value: { id: keg?.id || newID, opened, form },
+    revision: keg
+      ? revision
+      : JSON.stringify([
+          opened.brew_id,
+          opened.name,
+          brew?.recipe_id && brew.recipe_revision ? [brew.recipe_id, brew.recipe_revision] : '',
+        ]),
+    value: {
+      id: keg?.id || newID,
+      opened: baseline,
+      form: values,
+      followBrewStyle,
+      attemptedCreate,
+    },
     dirty,
     validate(value) {
       if (!value || typeof value !== 'object') return false
@@ -123,15 +174,20 @@ export function KegDialog({
     restore(saved) {
       if (!keg) {
         setNewID(saved.id)
+        setFollowBrewStyle(saved.followBrewStyle === true)
         // Recover the exact request even if the journal's suggested name changed.
         setForm(saved.form)
-        setAttemptedCreate(kegFields.every((field) => saved.form[field] === saved.opened[field]))
+        setAttemptedCreate(
+          saved.attemptedCreate ??
+            kegFields.every((field) => saved.form[field] === saved.opened[field])
+        )
         return
       }
       applyEdits(saved.opened, saved.form, opened)
     },
     discard() {
       setForm(opened)
+      setFollowBrewStyle(!keg)
       setAttemptedCreate(false)
       setError('')
       if (!keg) setNewID(newKegID())
@@ -156,10 +212,10 @@ export function KegDialog({
     const previous = hub.brews.find((item) => item.id === form.brew_id)
     const chosen = hub.brews.find((item) => item.id === id)
     // Details filled in from the last brew follow the new one. Typed ones stay.
+    setAttemptedCreate(false)
     update({
       brew_id: id,
       name: form.name === (previous?.recipe_name || '') ? chosen?.recipe_name || '' : form.name,
-      style: form.style === brewStyle(previous) ? brewStyle(chosen) : form.style,
     })
   }
   function applyEdits(previous: KegForm, typed: KegForm, newer: KegForm) {
@@ -199,16 +255,19 @@ export function KegDialog({
   }
   async function save(event: FormEvent) {
     event.preventDefault()
-    if (pending || needsRecovery) return
+    if (pending || needsRecovery || loadingStyle) return
     // Preserve the request ID even when a journal's prefilled keg needs no edits.
-    if (!keg) setAttemptedCreate(true)
+    if (!keg) {
+      setAttemptedCreate(true)
+      setForm(values)
+    }
     setPending(true)
     setError('')
     try {
       await api(keg ? `/kegs/${keg.id}` : '/kegs', {
         method: keg ? 'PUT' : 'POST',
         body: {
-          ...form,
+          ...values,
           ...(!keg && { id: newID }),
           abv: optionalNumber(form.abv),
           ibu: optionalNumber(form.ibu),
@@ -240,7 +299,7 @@ export function KegDialog({
           <Button variant="secondary" onClick={close} disabled={pending}>
             {dirty ? 'Close' : 'Cancel'}
           </Button>
-          <Button type="submit" form="keg-form" disabled={pending || needsRecovery}>
+          <Button type="submit" form="keg-form" disabled={pending || needsRecovery || loadingStyle}>
             {pending ? 'Saving…' : 'Save keg'}
           </Button>
         </>
@@ -283,8 +342,12 @@ export function KegDialog({
           <Field label="Style">
             <input
               maxLength={80}
-              value={form.style}
-              onChange={(event) => update({ style: event.target.value })}
+              value={values.style}
+              placeholder={loadingStyle ? 'Loading recipe style…' : undefined}
+              onChange={(event) => {
+                setFollowBrewStyle(false)
+                update({ style: event.target.value })
+              }}
             />
           </Field>
           <Field label="ABV (%)">

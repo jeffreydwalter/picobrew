@@ -4,7 +4,7 @@ Open **Taps → Set up taps** and enter how many taps you have, from 1 to 24. To
 
 ## Fill a serving keg
 
-Open a finished brew in **Brew journal** and choose **Fill a serving keg** under **Serving kegs from this brew**. This is the keg you pour from, not the one you brewed in. The beer name comes from the brew, and the style from its saved recipe. ABV, IBU, keg size and the filled date stay blank until you enter them. To record a keg from somewhere else, open **Taps** and choose **Actions → Add a keg**. Before you set up taps, **Add a keg** appears directly on the page. A **Keg name or number** tells apart two kegs from one brew. The brew's page lists the serving kegs filled from it and which tap each one is on.
+Open a finished brew in **Brew journal** and choose **Fill a serving keg** under **Serving kegs from this brew**. This is the keg you pour from, not the one you brewed in. The beer name comes from the brew, and the style from the recipe revision used for that brew. If that revision is unavailable, you can enter the style yourself. ABV, IBU, keg size and the filled date stay blank until you enter them. To record a keg from somewhere else, open **Taps** and choose **Actions → Add a keg**. Before you set up taps, **Add a keg** appears directly on the page. A **Keg name or number** tells apart two kegs from one brew. The brew's page lists the serving kegs filled from it and which tap each one is on.
 
 A keg is **Conditioning**, **Ready** or **Finished** when it is not on tap. Adding a keg does not put it on tap or on the guest board.
 
@@ -17,7 +17,7 @@ Edits to a keg or tap settings are kept in this browser as you type. Reopen the 
 3. If a keg is coming off, choose whether it is finished. Choose **Still has beer** to send it back to **Ready**.
 4. Select the next keg and choose **Put on tap**. To empty the tap, choose **Leave the tap empty**, then **Take off tap**.
 
-The Hub saves both kegs together. If the tap or selected keg has changed since you opened the dialog, nothing is saved and the list reloads. To correct a keg marked finished by mistake, edit it and set it to **Ready**. A keg that goes back on keeps the date it was first tapped.
+The Hub saves both kegs together. If either keg changed after you opened the dialog, the Hub rejects the change and the list reloads. This includes a keg taken off and put back on the same tap. To correct a keg marked finished by mistake, edit it and set it to **Ready**. A keg that goes back on keeps the date it was first tapped.
 
 If someone else saves a keg while you are editing it, the dialog brings in their changes and keeps what you typed. If you both changed the same thing, it says so. Check the form and save again.
 
@@ -27,7 +27,7 @@ Take a keg off tap before you remove it. A tap must be empty before you can remo
 
 The guest board is off by default. Choose **Actions → Tap settings** and enable **Show the guest board** to publish it at `/#/board`. It refreshes every 30 seconds and keeps the last list during a connection drop. On a wall screen, raise the browser zoom if the text is small, or lower it if some taps are off the bottom.
 
-Anyone who can reach the Hub's address can read the board without signing in. It shows the name on the guest board, tap numbers, and each beer's name, brewery, style, description, ABV and IBU. The API also returns the time each beer went on tap. Private notes, keg names and numbers, keg size, linked brews and kegs that are not on tap are not included.
+Anyone who can reach the Hub's address can read the board without signing in. It shows the board name, tap numbers and each beer's name. The published look controls whether guests can read the brewery, style, description, ABV and IBU. The guest API omits each hidden field from the beer record. It also returns the time each beer was first tapped. The owner can still read and edit every beer detail under **Taps**. Private notes, keg names and numbers, keg size, linked brews and kegs that are not on tap are not included.
 
 ## Change the guest board look
 
@@ -45,6 +45,6 @@ Your AI service gets your request, the current look and the number of taps. It d
 
 ## API and export
 
-Clients can read the same list from `GET /api/v1/tap-board`. The owner API uses `/api/v1/taps` and `/api/v1/kegs`, with revisions that reject stale edits. `PUT /api/v1/taps/design` saves a look, and `POST /api/v1/ai/assist` with `"mode": "board"` returns an unsaved one. A client can choose the `id` of a new keg, so repeating a request after a lost reply does not add a second keg. **Settings → Export brewery data** includes `tap-list.json` and `keg.json`.
+Clients can read the same list from `GET /api/v1/tap-board`. The owner API uses `/api/v1/taps` and `/api/v1/kegs`, with revisions that reject stale edits. For `PUT /api/v1/taps/{tap}`, send the reviewed `current_keg_id` and `current_keg_revision` when taking a keg off, and the reviewed `keg_id` and `keg_revision` when putting a keg on. Use an empty ID on either side when there is no keg. To publish a look with `PUT /api/v1/taps/design`, send the current tap-list revision and the complete `design` object. Send `"design": null` with that revision to restore the standard look. A request missing `design` leaves the saved look and revision intact. `POST /api/v1/ai/assist` with `"mode": "board"` returns an unsaved one. A client can choose the `id` of a new keg, so repeating a request after a lost reply does not add a second keg. **Settings → Export brewery data** includes `tap-list.json` and `keg.json`.
 
 Demo mode does not start on a data folder that has a real tap list and no machines. Use a separate folder for `--demo`.
