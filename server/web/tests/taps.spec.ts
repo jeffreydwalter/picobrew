@@ -7,7 +7,8 @@ test.beforeEach(async ({ request }) => {
 
 test('the number of taps can change without moving a keg', async ({ page }) => {
   async function setTaps(count: number) {
-    await page.getByRole('button', { name: 'Tap settings' }).click()
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Tap settings' }).click()
     await page.getByLabel('Number of taps').fill(String(count))
     await page.getByRole('button', { name: 'Save', exact: true }).click()
   }
@@ -37,6 +38,22 @@ test('the number of taps can change without moving a keg', async ({ page }) => {
   await expect(taps).toHaveCount(3)
 })
 
+test('a finished brew can fill its first serving keg from the journal panel', async ({ page }) => {
+  await page.route('**/api/v1/taps', async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: { ...(await response.json()), kegs: [] } })
+  })
+  await page.goto('/#/history/demo-history-demo-pro')
+  const panel = page.getByRole('region', { name: 'Serving kegs from this brew' })
+  await expect(panel.getByText('No serving kegs recorded yet.')).toBeVisible()
+  const fill = panel.getByRole('button', { name: 'Fill a serving keg' })
+  await fill.click()
+  const dialog = page.getByRole('dialog', { name: 'Fill a serving keg' })
+  await expect(dialog.getByLabel('Beer', { exact: true })).toHaveValue('Studio Porter')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(fill).toBeFocused()
+})
+
 for (const width of [1440, 390]) {
   test(`a brew becomes a keg and reaches the guest board at ${width}px`, async ({ page }) => {
     const errors: string[] = []
@@ -47,7 +64,9 @@ for (const width of [1440, 390]) {
       page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
 
     await page.goto('/#/history/demo-history-demo-z')
-    await page.getByRole('button', { name: 'Fill a serving keg' }).click()
+    const servingKegs = page.getByRole('region', { name: 'Serving kegs from this brew' })
+    await expect(page.locator('.page-heading').getByText('Fill a serving keg')).toHaveCount(0)
+    await servingKegs.getByRole('button', { name: 'Fill a serving keg' }).click()
     await page.getByLabel('Beer', { exact: true }).fill(beer)
     await page.getByLabel('Status').selectOption('ready')
     await page.getByRole('button', { name: 'Save keg' }).click()

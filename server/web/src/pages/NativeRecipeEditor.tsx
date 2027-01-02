@@ -1,3 +1,4 @@
+import { ActionsMenu } from '../components/ActionsMenu'
 import { ConditioningFields } from '../components/FermentationPlan'
 import { ArchivedIngredients } from '../components/ArchivedIngredients'
 import { RecipeStyleField } from '../components/RecipeStyleField'
@@ -125,6 +126,12 @@ export default function NativeRecipeEditor({
       setBusy(false)
     }
   }
+  const saveAction = {
+    label: busy ? 'Saving…' : 'Save program',
+    disabled: busy,
+    onSelect: () => void save(),
+    icon: <Save size={16} />,
+  }
   return (
     <>
       <PageTitle
@@ -136,22 +143,24 @@ export default function NativeRecipeEditor({
         title={recipe.name || 'Untitled program'}
         description="Preview a transfer to check the brewer’s firmware and available recipe slots."
         actions={
-          <>
-            {!isNew && (
-              <Button
-                variant="secondary"
-                disabled={dirty || busy}
-                onClick={() => setTransfer(true)}
-              >
-                <Send size={16} />
-                Send
-              </Button>
-            )}
-            <Button disabled={busy} onClick={() => void save()}>
-              <Save size={16} />
-              {busy ? 'Saving…' : 'Save program'}
+          isNew ? (
+            <Button disabled={saveAction.disabled} onClick={saveAction.onSelect}>
+              {saveAction.icon}
+              {saveAction.label}
             </Button>
-          </>
+          ) : (
+            <ActionsMenu
+              items={[
+                saveAction,
+                {
+                  label: 'Send',
+                  icon: <Send size={16} />,
+                  disabled: dirty || busy,
+                  onSelect: () => setTransfer(true),
+                },
+              ]}
+            />
+          )
         }
       />
       <ErrorBanner message={error} />

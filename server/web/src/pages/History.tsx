@@ -1,3 +1,4 @@
+import { ActionsMenu } from '../components/ActionsMenu'
 import { FermentDialog } from '../components/FermentDialog'
 import { KegDialog } from '../components/KegDialog'
 import { canFillKeg, dayLabel, kegStates } from '../lib/taps'
@@ -205,39 +206,46 @@ function BrewList() {
     </>
   )
 }
-function BrewKegs({ id }: { id: string }) {
-  const hub = useHub()
+function BrewKegs({ id, onFill }: { id: string; onFill: () => void }) {
   const { data, error, reload } = useResource<TapList>('/taps', 30000)
-  const kegs = data?.kegs.filter((keg) => keg.brew_id === id) || []
-  if (error) return <ErrorBanner message={error} retry={reload} />
-  if (!kegs.length) return null
+  const kegs = data?.kegs.filter((keg) => keg.brew_id === id)
   return (
-    <section className="panel" aria-label="Serving kegs from this brew">
+    <section className="panel brew-serving-kegs" aria-label="Serving kegs from this brew">
       <SectionHeading
         title="Serving kegs from this brew"
         actions={
-          <Button variant="ghost" onClick={() => hub.navigate('/taps')}>
-            Open taps <ArrowUpRight size={15} />
-          </Button>
+          <div className="inline-actions">
+            <Button variant="secondary" onClick={onFill}>
+              Fill a serving keg
+            </Button>
+            <a className="button ghost" href="#/taps">
+              Open taps <ArrowUpRight size={15} />
+            </a>
+          </div>
         }
       />
-      <ul className="keg-list">
-        {kegs.map((keg) => (
-          <li key={keg.id}>
-            <div>
-              <strong>{[keg.name, keg.label].filter(Boolean).join(' · ')}</strong>
-              <small>
-                {[
-                  keg.tap ? `On tap ${keg.tap}` : kegStates[keg.state],
-                  keg.filled_on && `Filled ${dayLabel(keg.filled_on)}`,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </small>
-            </div>
-          </li>
-        ))}
-      </ul>
+      <ErrorBanner message={error} retry={reload} />
+      {!data && !error && <Loading label="Loading serving kegs…" />}
+      {kegs?.length === 0 && !error && <p className="muted">No serving kegs recorded yet.</p>}
+      {!!kegs?.length && (
+        <ul className="keg-list">
+          {kegs.map((keg) => (
+            <li key={keg.id}>
+              <div>
+                <strong>{[keg.name, keg.label].filter(Boolean).join(' · ')}</strong>
+                <small>
+                  {[
+                    keg.tap ? `On tap ${keg.tap}` : kegStates[keg.state],
+                    keg.filled_on && `Filled ${dayLabel(keg.filled_on)}`,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </small>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   )
 }
@@ -322,25 +330,27 @@ function BrewPage({ id, analyze }: { id: string; analyze: boolean }) {
         description={`${modelLabel(brew.model)} · ${stock ? 'Brewer reports' : brew.source === 'device' ? 'Machine history' : brew.source === 'simulation' ? 'Simulation' : brew.source}${accessory ? '' : ` · ${brew.recipe_revision ? `Recipe revision ${brew.recipe_revision}` : 'Recipe revision not recorded'}`}`}
         actions={
           <>
-            {canFerment && (
-              <Button variant="secondary" onClick={() => setFerment(true)}>
-                Ferment
-              </Button>
-            )}
-            {canFillKeg(brew) && (
-              <Button variant="secondary" onClick={() => setFilling(true)}>
-                Fill a serving keg
-              </Button>
-            )}
             <Badge tone={brew.state === 'completed' ? 'green' : 'copper'}>{brew.state}</Badge>
-            <Button variant="secondary" onClick={() => void exportBrew('csv')}>
-              <Download size={16} />
-              CSV
-            </Button>
-            <Button variant="secondary" onClick={() => void exportBrew('json')}>
-              <Download size={16} />
-              JSON
-            </Button>
+            <ActionsMenu
+              items={[
+                ...(canFerment ? [{ label: 'Ferment', onSelect: () => setFerment(true) }] : []),
+                {
+                  label: 'Export',
+                  items: [
+                    {
+                      label: 'CSV',
+                      icon: <Download size={16} />,
+                      onSelect: () => void exportBrew('csv'),
+                    },
+                    {
+                      label: 'JSON',
+                      icon: <Download size={16} />,
+                      onSelect: () => void exportBrew('json'),
+                    },
+                  ],
+                },
+              ]}
+            />
           </>
         }
       />
@@ -379,7 +389,7 @@ function BrewPage({ id, analyze }: { id: string; analyze: boolean }) {
           </div>
         </section>
       )}
-      {canFillKeg(brew) && <BrewKegs id={brew.id} />}
+      {canFillKeg(brew) && <BrewKegs id={brew.id} onFill={() => setFilling(true)} />}
       {brew.picoferm_id && (
         <div className="inline-actions">
           <span>PicoFerm · {brew.picoferm_name || 'Assigned monitor'}</span>

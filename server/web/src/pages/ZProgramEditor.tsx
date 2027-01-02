@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { ActionsMenu } from '../components/ActionsMenu'
+import { useEffect, useRef, useState } from 'react'
 import { Download, Save, Send, Trash2, Upload } from 'lucide-react'
 import { useHub } from '../context'
 import { api, download, errorMessage } from '../lib/api'
@@ -17,6 +18,7 @@ export default function ZProgramEditor({
   onImport: () => void
 }) {
   const hub = useHub()
+  const form = useRef<HTMLFormElement>(null)
   const [saved, setSaved] = useState(initial)
   const [program, setProgram] = useState(initial.native_program!.z_program!)
   const [dirty, setDirty] = useState(false)
@@ -78,31 +80,35 @@ export default function ZProgramEditor({
             hub.navigate('/recipes')
         }}
         actions={
-          <>
-            <Button
-              variant="secondary"
-              disabled={busy || dirty || !saved.id}
-              onClick={() => setSend(true)}
-            >
-              <Send size={16} />
-              Send
-            </Button>
-            <Button type="submit" form="z-program" disabled={busy}>
-              <Save size={16} />
-              Save program
-            </Button>
-          </>
+          <ActionsMenu
+            items={[
+              {
+                label: 'Save program',
+                icon: <Save size={16} />,
+                disabled: busy,
+                onSelect: () => form.current?.requestSubmit(),
+              },
+              {
+                label: 'Send',
+                icon: <Send size={16} />,
+                disabled: busy || dirty || !saved.id,
+                onSelect: () => setSend(true),
+              },
+            ]}
+          />
         }
       />
       <ErrorBanner message={error} />
       <form
         id="z-program"
+        ref={form}
         className="editor-main"
         onSubmit={(e) => {
           e.preventDefault()
           void save()
         }}
       >
+        <button type="submit" hidden disabled={busy} />
         <fieldset className="program-fieldset" disabled={busy}>
           <ZProgramFields program={program} update={update} confirmSample={dirty || !!saved.id} />
         </fieldset>

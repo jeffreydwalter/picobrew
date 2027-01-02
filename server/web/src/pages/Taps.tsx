@@ -19,6 +19,7 @@ import {
   SectionHeading,
 } from '../components/ui'
 import { KegDialog } from '../components/KegDialog'
+import { ActionsMenu, type ActionItem } from '../components/ActionsMenu'
 import './taps.scss'
 
 export default function Taps() {
@@ -38,6 +39,21 @@ export default function Taps() {
     )
   const stored = list.kegs.filter((keg) => keg.state === 'conditioning' || keg.state === 'ready')
   const finished = list.kegs.filter((keg) => keg.state === 'finished')
+  const addKeg = () => setEditing('new')
+  const actions: ActionItem[] = [{ label: 'Add a keg', icon: <Plus size={16} />, onSelect: addKeg }]
+  if (list.taps)
+    actions.push({
+      label: 'Tap settings',
+      icon: <Settings2 size={16} />,
+      onSelect: () => setSetup(true),
+    })
+  if (list.guest_board)
+    actions.push({
+      label: 'Guest board',
+      icon: <ExternalLink size={16} />,
+      href: '#/board',
+      target: '_blank',
+    })
   async function remove() {
     if (!removing) return
     setBusy(true)
@@ -66,24 +82,14 @@ export default function Taps() {
         eyebrow="FROM KEG TO GLASS"
         title="The tap list."
         actions={
-          <>
-            {list.guest_board && (
-              <a className="button secondary" href="#/board" target="_blank" rel="noreferrer">
-                <ExternalLink size={16} />
-                Guest board
-              </a>
-            )}
-            {!!list.taps && (
-              <Button variant="secondary" onClick={() => setSetup(true)}>
-                <Settings2 size={16} />
-                Tap settings
-              </Button>
-            )}
-            <Button onClick={() => setEditing('new')}>
+          actions.length > 1 ? (
+            <ActionsMenu items={actions} />
+          ) : (
+            <Button onClick={addKeg}>
               <Plus size={16} />
               Add a keg
             </Button>
-          </>
+          )
         }
       />
       <ErrorBanner message={resource.error} retry={resource.reload} />

@@ -98,7 +98,12 @@ for (const viewport of [
     })
 
     await page.goto('/#/overview')
-    await page.getByRole('button', { name: 'Add machine', exact: true }).click()
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+    await expect(page.getByRole('menuitem', { name: 'Create recipe' })).toHaveAttribute(
+      'href',
+      '#/recipes/new'
+    )
+    await page.getByRole('menuitem', { name: 'Add machine', exact: true }).click()
     let dialog = page.getByRole('dialog', { name: 'Add machine', exact: true })
     await expect(dialog.getByLabel('Machine model')).toHaveValue('Detect automatically')
     await expect(dialog.getByRole('combobox', { name: 'Machine model' })).toHaveCount(0)

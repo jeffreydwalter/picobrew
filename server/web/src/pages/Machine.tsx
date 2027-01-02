@@ -328,6 +328,16 @@ function BrewerMachine({ id, initialRecipe }: MachineProps) {
       (device.model === 'z-series' && interrupted
         ? ' Locking outputs also discards the interrupted brew checkpoint.'
         : '')
+  const lockAction = commands.includes('stop')
+    ? {
+        label: lockLabel,
+        icon: <Square aria-hidden="true" size={14} fill="currentColor" />,
+        tone: 'danger' as const,
+        title: lockDescription,
+        disabled: !controlsReady || !allowed('stop') || pending === 'stop' || !!live?.stopped,
+        onSelect: () => void command('stop'),
+      }
+    : null
   return (
     <>
       <PageTitle
@@ -335,7 +345,6 @@ function BrewerMachine({ id, initialRecipe }: MachineProps) {
         back={() => hub.navigate('/overview')}
         eyebrow={`${deviceModelLabel(device)} · ${device.location || 'YOUR BREWERY'}`}
         title={device.name}
-
         actions={
           <>
             <Badge
@@ -359,19 +368,8 @@ function BrewerMachine({ id, initialRecipe }: MachineProps) {
               preferences={() => setSettings(true)}
               preferencesDisabled={!device.online && device.adapter !== 'pico-standalone'}
               remove={() => setRemoving(true)}
+              additionalActions={lockAction ? [lockAction] : undefined}
             />
-            {commands.includes('stop') && (
-              <Button
-                variant="danger"
-                disabled={
-                  !controlsReady || !allowed('stop') || pending === 'stop' || !!live?.stopped
-                }
-                onClick={() => void command('stop')}
-                title={lockDescription}
-              >
-                <Square aria-hidden="true" size={14} fill="currentColor" /> {lockLabel}
-              </Button>
-            )}
           </>
         }
       />
@@ -456,7 +454,21 @@ function BrewerMachine({ id, initialRecipe }: MachineProps) {
         <section className="panel front-panel">
           <SectionHeading
             title={simulated ? 'Simulator controls' : 'Front panel'}
-            actions={live?.filter_inserted === false && <Badge tone="amber">Filter removed</Badge>}
+            actions={
+              <>
+                {live?.filter_inserted === false && <Badge tone="amber">Filter removed</Badge>}
+                {lockAction && (
+                  <Button
+                    variant="danger"
+                    disabled={lockAction.disabled}
+                    onClick={lockAction.onSelect}
+                    title={lockDescription}
+                  >
+                    {lockAction.icon} {lockLabel}
+                  </Button>
+                )}
+              </>
+            }
           />
           <OLED
             simulated={simulated}

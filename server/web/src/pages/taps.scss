@@ -40,6 +40,12 @@
   margin-top: auto;
   padding-top: 18px;
 }
+.brew-serving-kegs .section-heading {
+  flex-wrap: wrap;
+}
+.brew-serving-kegs .muted {
+  margin-bottom: 0;
+}
 .keg-list li {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;

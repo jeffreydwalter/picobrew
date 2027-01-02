@@ -1,3 +1,4 @@
+import { ActionsMenu } from '../components/ActionsMenu'
 import { RecipeStyleField } from '../components/RecipeStyleField'
 import {
   MeasureChoice,
@@ -13,7 +14,6 @@ import { RecipeIngredients, RecipeSchedule } from '../components/RecipePlan'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   Plus,
-  ChevronDown,
   Upload,
   Download,
   ArrowUpRight,
@@ -135,69 +135,30 @@ function NewMachineProgram({ model, name }: { model: string; name: string }) {
   return <NativeRecipeEditor initial={program} isNew />
 }
 
-function AddRecipeMenu({ onImport }: { onImport: () => void }) {
-  const details = useRef<HTMLDetailsElement>(null)
-  const trigger = useRef<HTMLElement>(null)
-  const [open, setOpen] = useState(false)
-  useEffect(() => {
-    if (!open) return
-    function dismiss(event: PointerEvent) {
-      if (details.current && !details.current.contains(event.target as Node)) {
-        details.current.open = false
-      }
-    }
-    document.addEventListener('pointerdown', dismiss)
-    return () => document.removeEventListener('pointerdown', dismiss)
-  }, [open])
+function AddRecipeMenu({ onImport, label }: { onImport: () => void; label?: string }) {
   return (
-    <details
-      ref={details}
-      className="add-recipe-menu"
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-      onBlur={(event) => {
-        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget))
-          event.currentTarget.open = false
-      }}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape' && event.currentTarget.open) {
-          event.preventDefault()
-          event.currentTarget.open = false
-          trigger.current?.focus()
-        }
-      }}
-    >
-      <summary ref={trigger} className="button primary">
-        <Plus size={16} /> Add recipe <ChevronDown size={16} />
-      </summary>
-      <div className="recipe-options">
-        <a href="#/recipes/new?mode=batch">
-          <Plus size={16} />
-          Create by batch size
-        </a>
-        <a href="#/recipes/new">
-          <Plus size={16} />
-          Create for a brewer
-        </a>
-        <a href="#/recipes/new?mode=program">
-          <Plus size={16} />
-          Create a machine program
-        </a>
-        <a href="#/recipes/create-with-ai">
-          <Sparkles size={16} />
-          Ask the brew assistant
-        </a>
-        <button
-          onClick={() => {
-            if (details.current) details.current.open = false
-            trigger.current?.focus()
-            onImport()
-          }}
-        >
-          <Upload size={16} />
-          Import recipe
-        </button>
-      </div>
-    </details>
+    <ActionsMenu
+      label={label}
+      items={[
+        {
+          label: 'Create by batch size',
+          href: '#/recipes/new?mode=batch',
+          icon: <Plus size={16} />,
+        },
+        { label: 'Create for a brewer', href: '#/recipes/new', icon: <Plus size={16} /> },
+        {
+          label: 'Create a machine program',
+          href: '#/recipes/new?mode=program',
+          icon: <Plus size={16} />,
+        },
+        {
+          label: 'Ask the brew assistant',
+          href: '#/recipes/create-with-ai',
+          icon: <Sparkles size={16} />,
+        },
+        { label: 'Import recipe', onSelect: onImport, icon: <Upload size={16} /> },
+      ]}
+    />
   )
 }
 function RecipeLibrary() {
@@ -305,7 +266,11 @@ function RecipeLibrary() {
                 ? 'Create your first recipe, import BeerXML, or ask the brew assistant for a starting point.'
                 : 'Try a different name or style.'
             }
-            action={emptyLibrary && <AddRecipeMenu onImport={() => setImporting(true)} />}
+            action={
+              emptyLibrary && (
+                <AddRecipeMenu label="Add recipe" onImport={() => setImporting(true)} />
+              )
+            }
           />
         </div>
       )}
@@ -492,6 +457,12 @@ function RecipeEditor({ id }: { id: string }) {
   const shown = plan ? (plan.recipe.ingredients?.length ? plan.recipe : undefined) : recipe
   const sourceID =
     recipe.provenance?.source_id === 'public-recipes' ? recipe.provenance.catalog_id : undefined
+  const saveAction = {
+    label: 'Save recipe',
+    disabled: busy || !!plan,
+    onSelect: () => void save(),
+    icon: busy ? <Loader2 size={16} className="spin" /> : <Save size={16} />,
+  }
   return (
     <>
       <PageTitle
@@ -506,22 +477,25 @@ function RecipeEditor({ id }: { id: string }) {
         }
         title={isNew ? 'What will you brew next?' : recipe.name || 'Untitled recipe'}
         actions={
-          <>
-            {!isNew && (
-              <Button
-                variant="secondary"
-                disabled={dirty}
-                onClick={() => setDeploy(true)}
-                title={dirty ? 'Save your changes before sending this recipe' : ''}
-              >
-                <Send size={16} />
-                Send
-              </Button>
-            )}
-            <Button disabled={busy || !!plan} onClick={() => void save()}>
-              {busy ? <Loader2 size={16} className="spin" /> : <Save size={16} />}Save recipe
+          isNew ? (
+            <Button disabled={saveAction.disabled} onClick={saveAction.onSelect}>
+              {saveAction.icon}
+              {saveAction.label}
             </Button>
-          </>
+          ) : (
+            <ActionsMenu
+              items={[
+                saveAction,
+                {
+                  label: 'Send',
+                  icon: <Send size={16} />,
+                  disabled: dirty,
+                  title: dirty ? 'Save your changes before sending this recipe' : undefined,
+                  onSelect: () => setDeploy(true),
+                },
+              ]}
+            />
+          )
         }
       />
       <ErrorBanner message={error} />
@@ -871,8 +845,8 @@ function ImportDialog({
       }
     >
       <p>
-        Import BeerXML, Hub recipes, original PicoPak files, or Z Program Maker JSON. Recipes are added as new library
-        entries.
+        Import BeerXML, Hub recipes, original PicoPak files, or Z Program Maker JSON. Recipes are
+        added as new library entries.
       </p>
       <div className="form-grid">
         <Field label="Format">

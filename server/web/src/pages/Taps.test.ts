@@ -56,6 +56,29 @@ afterEach(() => {
 })
 const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
 const open = () => render(createElement(HubContext.Provider, { value: hub }, createElement(Taps)))
+async function chooseAction(name: string) {
+  fireEvent.click(await screen.findByRole('button', { name: 'Actions' }))
+  fireEvent.click(screen.getByRole('menuitem', { name }))
+}
+
+it.each([false, true])('respects guest board sharing (%s) in the header', async (shared) => {
+  fetchMock.mockImplementation(async () => reply({ ...list, guest_board: shared }))
+  open()
+  fireEvent.click(await screen.findByRole('button', { name: 'Actions' }))
+  expect(screen.getByRole('menuitem', { name: 'Tap settings' })).toBeTruthy()
+  const link = screen.queryByRole('menuitem', { name: 'Guest board' })
+  if (shared) {
+    expect(link?.getAttribute('href')).toBe('#/board')
+    expect(link?.getAttribute('target')).toBe('_blank')
+  } else expect(link).toBeNull()
+})
+
+it('offers Add a keg directly before taps are set up', async () => {
+  fetchMock.mockImplementation(async () => reply({ ...list, taps: 0, guest_board: false }))
+  open()
+  fireEvent.click(await screen.findByRole('button', { name: 'Add a keg' }))
+  expect(screen.getByRole('dialog')).toBeTruthy()
+})
 
 it('sends the kegs that were reviewed when changing a tap', async () => {
   fetchMock.mockImplementation(async () => reply(list))
@@ -109,7 +132,8 @@ it.each([
 ])('loads the saved values after a conflict in %s', async (button, save, field, value) => {
   fetchMock.mockImplementation(async () => reply(list))
   open()
-  fireEvent.click(await screen.findByRole('button', { name: button }))
+  if (button === 'Tap settings') await chooseAction(button)
+  else fireEvent.click(await screen.findByRole('button', { name: button }))
   fireEvent.change(screen.getByLabelText(field), { target: { value: 'My edit' } })
   const [porter, pale] = list.kegs
   const newer = { ...pale, name: 'New Pale', revision: 5 }
@@ -126,7 +150,8 @@ it.each([
   expect(screen.getByLabelText(field)).toHaveProperty('value', 'My edit')
   await screen.findByRole('heading', { name: 'New Pale' })
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-  fireEvent.click(screen.getByRole('button', { name: button.replace('Pale', 'New Pale') }))
+  if (button === 'Tap settings') await chooseAction(button)
+  else fireEvent.click(screen.getByRole('button', { name: button.replace('Pale', 'New Pale') }))
   expect(screen.getByLabelText(field)).toHaveProperty('value', value)
 })
 
@@ -166,7 +191,7 @@ it('keeps the form open when a keg from a brew page is rejected', async () => {
 it('keeps unknown measurements empty when saving a keg', async () => {
   fetchMock.mockImplementation(async () => reply(list))
   open()
-  fireEvent.click(await screen.findByRole('button', { name: 'Add a keg' }))
+  await chooseAction('Add a keg')
   fireEvent.change(screen.getByLabelText('Beer'), { target: { value: 'Saison' } })
   fireEvent.click(screen.getByRole('button', { name: 'Save keg' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -230,7 +255,7 @@ it('follows a different brew until the name is typed', async () => {
   fetchMock.mockImplementation(async () => reply(list))
   const value = { ...hub, brews, recipes } as unknown as HubState
   render(createElement(HubContext.Provider, { value }, createElement(Taps)))
-  fireEvent.click(await screen.findByRole('button', { name: 'Add a keg' }))
+  await chooseAction('Add a keg')
   const field = (name: string) => screen.getByLabelText(name) as HTMLInputElement
   const choose = (id: string) => fireEvent.change(field('Brew'), { target: { value: id } })
   choose('a')
@@ -283,7 +308,7 @@ it('keeps both sets of changes when a keg was saved elsewhere', async () => {
 it('repeats the same keg after a lost reply', async () => {
   fetchMock.mockImplementation(async () => reply(list))
   open()
-  fireEvent.click(await screen.findByRole('button', { name: 'Add a keg' }))
+  await chooseAction('Add a keg')
   fireEvent.change(screen.getByLabelText('Beer'), { target: { value: 'Saison' } })
   fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
   fireEvent.click(screen.getByRole('button', { name: 'Save keg' }))
