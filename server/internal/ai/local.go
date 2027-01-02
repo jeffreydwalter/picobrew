@@ -48,8 +48,8 @@ var localRecipeFormat = json.RawMessage(`{"type": "json_schema", "json_schema": 
 			"ingredients": {"type": "array", "items": {"anyOf": [
 				{"type": "object", "additionalProperties": false, "required": ["name", "kind", "amount", "unit"], "properties": {
 					"name": {"type": "string"}, "kind": {"enum": ["fermentable"]}, "amount": {"type": "number"}, "unit": {"enum": ["kg"]}}},
-				{"type": "object", "additionalProperties": false, "required": ["name", "kind", "amount", "unit"], "properties": {
-					"name": {"type": "string"}, "kind": {"enum": ["water"]}, "amount": {"type": "number"}, "unit": {"enum": ["L"]}}},
+				{"type": "object", "additionalProperties": false, "required": ["name", "kind", "use", "amount", "unit"], "properties": {
+					"name": {"type": "string"}, "kind": {"enum": ["water"]}, "use": {"enum": ["starting keg"]}, "amount": {"type": "number"}, "unit": {"enum": ["L"]}}},
 				{"type": "object", "additionalProperties": false, "required": ["name", "kind", "use", "minutes", "amount", "unit", "alpha"], "properties": {
 					"name": {"type": "string"}, "kind": {"enum": ["hop"]}, "use": {"enum": ["boil"]}, "minutes": {"type": "integer", "minimum": 1, "maximum": 599}, "amount": {"type": "number"}, "unit": {"enum": ["g"]}, "alpha": {"type": ["number", "null"]}}},
 				{"type": "object", "additionalProperties": false, "required": ["name", "kind", "use", "amount", "unit", "alpha"], "properties": {
@@ -220,7 +220,7 @@ func (c *Client) assistLocal(ctx context.Context, cfg Config, key string, input 
 	if wire.Choices[0].FinishReason == "length" {
 		return Result{}, errors.New("the local model ran out of room before it finished; try again, or use another model")
 	}
-	return parseResult(localAnswer(wire.Choices[0].Message.Content, input.Mode), input.Mode, "Answered by the model on your server.")
+	return parseResult(localAnswer(wire.Choices[0].Message.Content, input.Mode), input.Mode, "Uses your local or compatible model server.")
 }
 
 // Some servers leave the model's reasoning in the answer, and some leave only
