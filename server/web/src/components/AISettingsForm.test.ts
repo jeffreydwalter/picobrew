@@ -574,14 +574,18 @@ describe('Local or compatible server', () => {
     ).toBe(true)
     await user.type(screen.getByLabelText('Server address'), localURL)
     await user.click(screen.getByRole('button', { name: 'Connect and load models' }))
-    await screen.findByRole('option', { name: 'small:4b' })
+    await screen.findByText('Connected. 1 model available.')
     expect(JSON.parse(String(modelCalls()[0]?.[1]?.body))).toEqual({
       provider: 'local',
       auth_mode: 'api_key',
       base_url: localURL,
     })
     expect(screen.getByRole('button', { name: 'Refresh models' })).toBeTruthy()
-    await user.selectOptions(screen.getByLabelText('Model'), 'small:4b')
+    expect(screen.queryByLabelText('Enter model ID manually')).toBeNull()
+    const model = screen.getByRole<HTMLInputElement>('combobox', { name: 'Model' })
+    await user.click(model)
+    await user.keyboard('{ArrowDown}{Enter}')
+    expect(model.value).toBe('small:4b')
     await user.click(screen.getByLabelText('Enable the brew assistant'))
     await user.click(screen.getByRole('button', { name: 'Save assistant settings' }))
     await waitFor(() =>
@@ -610,7 +614,13 @@ describe('Local or compatible server', () => {
     )
     const user = userEvent.setup()
     mount()
-    await screen.findByRole('option', { name: 'large:30b' })
+    await screen.findByText('Connected. 1 model available.')
+    const model = screen.getByRole<HTMLInputElement>('combobox', { name: 'Model' })
+    expect(model.value).toBe('small:4b')
+    await user.click(model)
+    screen.getByRole('option', { name: 'large:30b' })
+    await user.keyboard('{Escape}')
+    expect(model.value).toBe('small:4b')
     screen.getByText('A key is saved for this server. Leave this blank to keep it.')
     const address = screen.getByLabelText('Server address')
     await user.type(address, '2')
@@ -644,7 +654,7 @@ describe('Local or compatible server', () => {
     await screen.findByRole('button', { name: 'Refresh models' })
     const address = screen.getByLabelText('Server address')
     const key = screen.getByLabelText<HTMLInputElement>('API key (optional)')
-    const model = screen.getByLabelText<HTMLSelectElement>('Model')
+    const model = screen.getByRole<HTMLInputElement>('combobox', { name: 'Model' })
     await user.type(key, 'first-server-key')
     await user.type(address, '/')
     expect(key.value).toBe('first-server-key')
@@ -655,13 +665,14 @@ describe('Local or compatible server', () => {
     expect(key.value).toBe('')
     expect(model.value).toBe('')
     await user.click(screen.getByRole('button', { name: 'Connect and load models' }))
-    await screen.findByRole('option', { name: 'new-model' })
+    await screen.findByText('Connected. 1 model available.')
     expect(JSON.parse(String(modelCalls().at(-1)?.[1]?.body))).toEqual({
       provider: 'local',
       auth_mode: 'api_key',
       base_url: nextURL,
     })
-    await user.selectOptions(model, 'new-model')
+    await user.click(model)
+    await user.click(screen.getByRole('option', { name: 'new-model' }))
     await user.click(screen.getByLabelText('Enable the brew assistant'))
     await user.click(screen.getByRole('button', { name: 'Save assistant settings' }))
     await waitFor(() =>
@@ -713,7 +724,7 @@ describe('Local or compatible server', () => {
     )
   })
 
-  it('explains an empty server and keeps manual entry after a failed connection', async () => {
+  it('accepts a custom model ID when discovery returns an empty list or fails', async () => {
     let models = 0
     fetchMock.mockImplementation(async (path) => {
       if (String(path) === '/api/v1/ai/settings')
@@ -725,12 +736,17 @@ describe('Local or compatible server', () => {
     })
     const user = userEvent.setup()
     mount()
-    await screen.findByText(/this server has no models/)
+    await screen.findByText('Connected. No models found.')
+    const model = screen.getByRole<HTMLInputElement>('combobox', { name: 'Model' })
+    await user.type(model, 'Custom:7b')
+    await user.keyboard('{Enter}')
+    expect(model.value).toBe('Custom:7b')
     await user.click(screen.getByRole('button', { name: 'Refresh models' }))
     await screen.findByText('The server is off')
     screen.getByText(noKeyHint)
-    await user.click(screen.getByLabelText('Enter model ID manually'))
-    await user.type(screen.getByLabelText('Model'), 'typed:7b')
-    expect(screen.getByLabelText<HTMLInputElement>('Model').value).toBe('typed:7b')
+    expect(model.value).toBe('Custom:7b')
+    await user.clear(model)
+    await user.type(model, 'other:latest')
+    expect(model.value).toBe('other:latest')
   })
 })

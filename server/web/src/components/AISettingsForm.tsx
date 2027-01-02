@@ -3,6 +3,7 @@ import { RefreshCw } from 'lucide-react'
 import { useHub, useResource } from '../context'
 import { api, APIError, errorMessage } from '../lib/api'
 import type { AIAuthMode, AIModel, AIModels, AISettings, AISubscription } from '../types'
+import { EditableChoiceField } from './EditableChoiceField'
 import { Button, ErrorBanner, Field, Loading } from './ui'
 
 const chatGPTCallback = 'http://127.0.0.1:1455/auth/callback'
@@ -614,72 +615,92 @@ export function AISettingsForm() {
               : 'Refresh models'}
         </Button>
       </div>
-      <p className="help-text" role="status" aria-live="polite">
-        {loadingModels
-          ? claudeSubscription
-            ? 'Checking the Claude Code connection…'
-            : 'Loading models for your selected connection…'
-          : modelsState === 'ready'
-            ? models.length
-              ? claudeSubscription
-                ? 'Connected. Choose a Claude Code model alias; model availability depends on your plan.'
-                : `Connected. ${models.length} model${models.length === 1 ? '' : 's'} available. Choose a model and save your settings.`
-              : local
-                ? 'Connected, but this server has no models. Install one on the server, then refresh models.'
+      <p
+        className="help-text"
+        role="status"
+        aria-live="polite"
+        hidden={local && modelsState !== 'ready'}
+      >
+        {local
+          ? models.length
+            ? `Connected. ${models.length} model${models.length === 1 ? '' : 's'} available.`
+            : 'Connected. No models found.'
+          : loadingModels
+            ? claudeSubscription
+              ? 'Checking the Claude Code connection…'
+              : 'Loading models for your selected connection…'
+            : modelsState === 'ready'
+              ? models.length
+                ? claudeSubscription
+                  ? 'Connected. Choose a Claude Code model alias; model availability depends on your plan.'
+                  : `Connected. ${models.length} model${models.length === 1 ? '' : 's'} available. Choose a model and save your settings.`
                 : 'Connected, but no models were returned. Check your account permissions or enter a model ID manually.'
-            : local
-              ? 'Connect your server to load its models. You can also enter a model ID manually.'
               : 'Connect your provider to load its models. You can also enter a model ID manually.'}
       </p>
       <ErrorBanner message={modelsError} />
-      <Field
-        label="Model"
-        hint={
-          claudeSubscription
-            ? 'These are official Claude Code aliases, not a list of your account entitlements. Default uses your account’s default model.'
-            : subscriptionMode
-              ? 'Choose a model available through your connected ChatGPT account.'
-              : local
-                ? 'Choose a chat model installed on your server. Larger models can take over a minute to answer.'
-                : 'Choose a model that supports the provider’s chat API. The available list comes from your provider account.'
-        }
-      >
-        {manualModel ? (
-          <input
-            value={form.model}
-            required={form.enabled}
-            disabled={busy}
-            onChange={(event) => setForm({ ...form, model: event.target.value })}
-            placeholder="Enter a model ID"
-          />
-        ) : (
-          <select
-            value={form.model}
-            required={form.enabled}
-            disabled={busy || loadingModels}
-            onChange={(event) => setForm({ ...form, model: event.target.value })}
-          >
-            <option value="">Choose a model</option>
-            {currentNotListed && (
-              <option value={form.model}>{form.model} · current selection</option>
-            )}
-            {models.map((model) => (
-              <option key={model.id} value={model.id}>
-                {model.name && model.name !== model.id ? `${model.name} (${model.id})` : model.id}
-              </option>
-            ))}
-          </select>
-        )}
-      </Field>
-      <label className="check-field">
-        <input
-          type="checkbox"
-          checked={manualModel}
+      {local ? (
+        <EditableChoiceField
+          label="Model"
+          listLabel="Available models"
+          placeholder="Choose or enter a model ID"
+          options={models.map((model) => model.id)}
+          value={form.model}
+          change={(model) => setForm({ ...form, model })}
+          required={form.enabled}
           disabled={busy}
-          onChange={(event) => setManualModel(event.target.checked)}
         />
-        Enter model ID manually
-      </label>
+      ) : (
+        <>
+          <Field
+            label="Model"
+            hint={
+              claudeSubscription
+                ? 'These are official Claude Code aliases, not a list of your account entitlements. Default uses your account’s default model.'
+                : subscriptionMode
+                  ? 'Choose a model available through your connected ChatGPT account.'
+                  : 'Choose a model that supports the provider’s chat API. The available list comes from your provider account.'
+            }
+          >
+            {manualModel ? (
+              <input
+                value={form.model}
+                required={form.enabled}
+                disabled={busy}
+                onChange={(event) => setForm({ ...form, model: event.target.value })}
+                placeholder="Enter a model ID"
+              />
+            ) : (
+              <select
+                value={form.model}
+                required={form.enabled}
+                disabled={busy || loadingModels}
+                onChange={(event) => setForm({ ...form, model: event.target.value })}
+              >
+                <option value="">Choose a model</option>
+                {currentNotListed && (
+                  <option value={form.model}>{form.model} · current selection</option>
+                )}
+                {models.map((model) => (
+                  <option key={model.id} value={model.id}>
+                    {model.name && model.name !== model.id
+                      ? `${model.name} (${model.id})`
+                      : model.id}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
+          <label className="check-field">
+            <input
+              type="checkbox"
+              checked={manualModel}
+              disabled={busy}
+              onChange={(event) => setManualModel(event.target.checked)}
+            />
+            Enter model ID manually
+          </label>
+        </>
+      )}
       {local && (
         <Field
           label="Answer timeout (seconds)"

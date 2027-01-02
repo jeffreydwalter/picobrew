@@ -71,7 +71,20 @@ for (const viewport of [
       await timeout.fill('155')
       await page.getByLabel('Server address').fill(address)
       await page.getByRole('button', { name: 'Connect and load models' }).click()
-      await page.getByLabel('Model', { exact: true }).selectOption('small:4b')
+      await expect(page.getByText('Connected. 1 model available.')).toBeVisible()
+      const model = page.getByRole('combobox', { name: 'Model', exact: true })
+      await model.click()
+      const installed = page.getByRole('option', { name: 'small:4b' })
+      await expect(installed).toBeVisible()
+      if (viewport.name === 'desktop') {
+        await model.press('ArrowDown')
+        await model.press('Enter')
+      } else {
+        await installed.click()
+      }
+      await expect(model).toHaveValue('small:4b')
+      const selected = viewport.name === 'mobile' ? 'custom:latest' : 'small:4b'
+      if (viewport.name === 'mobile') await model.fill(selected)
       await page.getByLabel('Enable the brew assistant').check()
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
@@ -84,7 +97,10 @@ for (const viewport of [
       await expect(page.getByLabel('Server address')).toHaveValue(`${address}/v1`)
       await page.reload()
       await expect(page.getByLabel('Server address')).toHaveValue(`${address}/v1`)
-      await expect(page.getByLabel('Model', { exact: true })).toHaveValue('small:4b')
+      await expect(model).toHaveValue(selected)
+      await model.click()
+      await expect(installed).toBeVisible()
+      await model.press('Escape')
       await expect(timeout).toHaveValue('155')
 
       // The draft leaves out fields that the editor reads.
