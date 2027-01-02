@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useAuthoringDraft } from './AuthoringDraft'
 import { FermentDialog } from './FermentDialog'
 import { ArrowUpRight } from 'lucide-react'
 import { useHub, useResource } from '../context'
@@ -19,8 +20,21 @@ export function PicoFermAssociation({ id }: { id: string }) {
     (d) => d.adapter === 'pico-standalone' && brewerModels.includes(d.model) && !d.model_error
   )
   const current = link.data?.brewer_id || ''
+  const desired = selection ?? current
+  const available = !desired || brewers.some((device) => device.id === desired)
+  const draft = useAuthoringDraft({
+    scope: 'picoferm-brewer',
+    record: id,
+    revision: link.data?.revision ?? 0,
+    enabled: !!link.data,
+    value: desired,
+    dirty: selection !== null && selection !== current,
+    validate: (value) => typeof value === 'string' && value.length <= 128,
+    restore: select,
+    discard: () => select(null),
+  })
   async function save() {
-    if (!link.data || selection === null || pending) return
+    if (!link.data || selection === null || !available || pending) return
     setPending(true)
     setError('')
     try {
@@ -30,13 +44,13 @@ export function PicoFermAssociation({ id }: { id: string }) {
           body: { brewer_id: selection, revision: link.data.revision },
         })
       )
+      draft.clear()
       select(null)
       await hub.refresh()
       hub.notify(selection ? 'PicoFerm linked to brewer.' : 'PicoFerm unlinked.')
     } catch (err) {
       setError(errorMessage(err))
       if (err instanceof APIError && err.status === 409) {
-        select(null)
         link.reload()
       }
     } finally {
@@ -47,14 +61,20 @@ export function PicoFermAssociation({ id }: { id: string }) {
     <section className="panel">
       <SectionHeading title="Linked brewer" />
       <ErrorBanner message={error || link.error} retry={link.error ? link.reload : undefined} />
+      {draft.notice}
       <div className="inline-actions association-controls">
         <Field label="Brewer for this PicoFerm">
           <select
-            value={selection ?? current}
+            value={desired}
             disabled={pending || link.loading || !!link.error || !link.data}
             onChange={(event) => select(event.target.value)}
           >
             <option value="">Unassigned</option>
+            {!available && (
+              <option value={desired} disabled>
+                Previously selected brewer is unavailable
+              </option>
+            )}
             {brewers.map((d) => (
               <option key={d.id} value={d.id}>
                 {d.name}
@@ -65,7 +85,12 @@ export function PicoFermAssociation({ id }: { id: string }) {
         <Button
           variant="secondary"
           disabled={
-            pending || link.loading || !!link.error || selection === null || selection === current
+            pending ||
+            link.loading ||
+            !!link.error ||
+            selection === null ||
+            selection === current ||
+            !available
           }
           onClick={save}
         >

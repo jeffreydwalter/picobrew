@@ -69,6 +69,23 @@ func TestListModelsEmptyCatalogueIsAnArray(t *testing.T) {
 	}
 }
 
+func TestCompatibleModelIDsCanBeFilenames(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"Small model.gguf"},{"id":"Small model.gguf"}]}`)
+	}))
+	defer srv.Close()
+	client := New()
+	got, err := client.ListLocalModels(t.Context(), srv.URL, "")
+	want := []Model{{ID: "Small model.gguf", Name: "Small model.gguf"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("compatible catalogue = %+v, %v; want %+v", got, err, want)
+	}
+	client.OpenAIModelsURL = srv.URL + "/v1/models"
+	if _, err := client.ListModels(t.Context(), "openai", "key"); err == nil {
+		t.Fatal("OpenAI accepted a filename with spaces")
+	}
+}
+
 func TestListModelsRejectsIncompleteAndUnboundedLists(t *testing.T) {
 	tooMany := make([]map[string]string, modelListMaxResults+1)
 	for i := range tooMany {

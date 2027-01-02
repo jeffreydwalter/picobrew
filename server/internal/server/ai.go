@@ -21,6 +21,8 @@ import (
 
 type adviceRecord = domain.AIAdvice
 
+var errInvalidAIRecipe = errors.New("The generated recipe failed brewing validation. Ask for a revised draft.")
+
 func invalidProviderKey(key string) bool {
 	return len(key) > 1024 || strings.IndexFunc(key, func(r rune) bool {
 		return unicode.IsControl(r) || unicode.IsSpace(r)
@@ -47,7 +49,7 @@ func (s *Server) aiSettings(w http.ResponseWriter, r *http.Request) {
 		in.Model = strings.TrimSpace(in.Model)
 		in.AuthMode = ai.NormalizeAuthMode(in.AuthMode)
 		if !validAIProvider(in.Provider) {
-			s.fail(w, 400, "provider", "Choose OpenAI, Anthropic, or Google Gemini")
+			s.fail(w, 400, "provider", "Choose OpenAI, Anthropic, Google Gemini, or a local or compatible server")
 			return
 		}
 		if !validAIAuthMode(in.Provider, in.AuthMode) {
@@ -58,11 +60,28 @@ func (s *Server) aiSettings(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, 400, "model", "Choose a Gemini model or enter its model ID")
 			return
 		}
+		local := in.Provider == ai.ProviderLocal
+		if !local {
+			// Remember the local server settings when switching providers.
+			in.BaseURL = cfg.BaseURL
+			in.LocalTimeoutSeconds = cfg.LocalTimeoutSeconds
+		} else if in.LocalTimeoutSeconds < 0 || in.LocalTimeoutSeconds > ai.MaxLocalTimeoutSeconds {
+			s.fail(w, 400, "local_timeout_seconds", fmt.Sprintf("Enter a timeout from 1 to %d seconds, or 0 for the default", ai.MaxLocalTimeoutSeconds))
+			return
+		} else if in.BaseURL != "" || in.Enabled || in.APIKey != "" {
+			base, err := ai.LocalURL(in.BaseURL)
+			if err != nil {
+				s.fail(w, 400, "base_url", safeMessage(err.Error()))
+				return
+			}
+			in.BaseURL = base
+		}
 		if len(in.Model) > 512 || invalidProviderKey(in.APIKey) {
 			s.fail(w, 400, "config", "Invalid model or API key")
 			return
 		}
 		in.KeyConfigured = false
+		serverChanged := local && in.BaseURL != cfg.BaseURL
 		if in.AuthMode == ai.AuthSubscription {
 			if in.APIKey != "" {
 				s.fail(w, 400, "auth_mode", "API keys cannot be supplied in subscription mode")
@@ -80,8 +99,12 @@ func (s *Server) aiSettings(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		} else {
+			if local && in.Enabled && in.Model == "" {
+				s.fail(w, 400, "config", "Choose a model before enabling AI")
+				return
+			}
 			key := in.APIKey
-			if key == "" {
+			if key == "" && !serverChanged {
 				var err error
 				key, err = s.readSecret("ai:" + in.Provider)
 				if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -90,17 +113,24 @@ func (s *Server) aiSettings(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			in.KeyConfigured = key != ""
-			if in.Enabled && (!in.KeyConfigured || in.Model == "") {
+			if !local && in.Enabled && (!in.KeyConfigured || in.Model == "") {
 				s.fail(w, 400, "config", "Set an API key and model before enabling AI")
 				return
 			}
 		}
 		cfg = in.Config
-		var encrypted []byte
-		if in.APIKey != "" {
-			encrypted = s.vault.seal("ai:"+in.Provider, in.APIKey)
+		secretID := "ai:" + in.Provider
+		var err error
+		if serverChanged && in.APIKey == "" {
+			_, err = s.db.PutClearingSecret("config", "ai", cfg, -1, secretID)
+		} else {
+			var encrypted []byte
+			if in.APIKey != "" {
+				encrypted = s.vault.seal(secretID, in.APIKey)
+			}
+			_, err = s.db.PutWithSecret("config", "ai", cfg, -1, secretID, encrypted)
 		}
-		if _, err := s.db.PutWithSecret("config", "ai", cfg, -1, "ai:"+in.Provider, encrypted); err != nil {
+		if err != nil {
 			s.internal(w, err)
 			return
 		}
@@ -118,7 +148,7 @@ func (s *Server) aiSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func validAIProvider(provider string) bool {
-	return provider == "gemini" || aiSubscriptionProvider(provider)
+	return provider == "gemini" || provider == ai.ProviderLocal || aiSubscriptionProvider(provider)
 }
 
 func aiSubscriptionProvider(provider string) bool {
@@ -147,6 +177,9 @@ func (s *Server) aiConfiguration() (ai.Config, string, error) {
 		return cfg, "", nil
 	}
 	key, err := s.readSecret("ai:" + cfg.Provider)
+	if cfg.Provider == ai.ProviderLocal && (err == nil || errors.Is(err, store.ErrNotFound)) {
+		return cfg, key, nil
+	}
 	if err != nil || key == "" {
 		return cfg, "", errors.New("enable AI with a provider API key and model in Settings first")
 	}
@@ -177,7 +210,7 @@ func (s *Server) aiContext(input ai.Request) (map[string]any, error) {
 		data["catalog_reference"] = item.Summary
 		data["source_warnings"] = item.Warnings
 		if item.Recipe != nil {
-			data["recipe"] = item.Recipe
+			data["recipe"] = *item.Recipe
 		} else if item.NativeProgram != nil {
 			data["native_program"] = item.NativeProgram
 		} else {
@@ -200,14 +233,8 @@ func (s *Server) aiContext(input ai.Request) (map[string]any, error) {
 		// as if it were measured telemetry for another analysis.
 		v.AIAdvice = nil
 		if len(v.Samples) > 600 {
-			stride := (len(v.Samples) + 598) / 599
-			reduced := make([]domain.Sample, 0, 600)
-			for i := 0; i < len(v.Samples)-1; i += stride {
-				reduced = append(reduced, v.Samples[i])
-			}
-			reduced = append(reduced, v.Samples[len(v.Samples)-1])
-			v.Samples = reduced
-			data["sampling_note"] = "Time-series context was downsampled; full-fidelity export remains available."
+			v.Samples = downsample(v.Samples, 600)
+			data["sampling_note"] = samplingNote
 		}
 		data["brew"] = v
 	}
@@ -227,39 +254,123 @@ func (s *Server) aiContext(input ai.Request) (map[string]any, error) {
 	return data, nil
 }
 
+const samplingNote = "Time-series context was downsampled; full-fidelity export remains available."
+
+// downsample keeps evenly spaced samples and always the last one.
+func downsample(samples []domain.Sample, limit int) []domain.Sample {
+	stride := (len(samples) + limit - 2) / (limit - 1)
+	reduced := make([]domain.Sample, 0, limit)
+	for i := 0; i < len(samples)-1; i += stride {
+		reduced = append(reduced, samples[i])
+	}
+	return append(reduced, samples[len(samples)-1])
+}
+
+// A full brew is about 60,000 tokens. Local models often read 32,000 or fewer.
+const localSampleLimit = 120
+
 func (s *Server) performAI(ctx context.Context, cfg ai.Config, key string, input ai.Request, data map[string]any) (ai.Result, error) {
 	var result ai.Result
 	var err error
+	if brew, ok := data["brew"].(domain.BrewDetail); ok && cfg.Provider == ai.ProviderLocal && len(brew.Samples) > localSampleLimit {
+		brew.Samples = downsample(brew.Samples, localSampleLimit)
+		data["brew"], data["sampling_note"] = brew, samplingNote
+	}
 	if ai.NormalizeAuthMode(cfg.AuthMode) == ai.AuthSubscription && cfg.Provider == "openai" {
 		result, err = s.performChatGPT(ctx, cfg, input, data)
 	} else {
 		result, err = s.aiClient.Assist(ctx, cfg, key, input, data)
 	}
 	if err != nil {
-		return result, err
+		if errors.Is(err, ai.ErrNoRecipe) || errors.Is(err, ai.ErrNoDesign) {
+			return ai.Result{}, err
+		}
+		action := map[string]string{
+			"recipe":   "Recipe draft unavailable",
+			"board":    "Guest board design unavailable",
+			"live":     "Live brew advice unavailable",
+			"analysis": "Recorded brew analysis unavailable",
+		}[input.Mode]
+		return ai.Result{}, fmt.Errorf("%s (%w)", action, err)
 	}
-	if len(result.Recipe) > 0 {
-		profiles, _ := data["available_profiles"].([]domain.Profile)
-		machine, _ := data["device"].(domain.DeviceView)
-		if err := validateGeneratedRecipe(result.Recipe, machine.Model, profiles); err != nil {
-			return ai.Result{}, fmt.Errorf("generated recipe failed validation: %w", err)
+	if base, ok := data["design"].(boardDesign); ok {
+		return finishBoardDesign(result, base)
+	}
+	if len(result.Recipe) == 0 {
+		return result, nil
+	}
+	if value := strings.TrimSpace(string(result.Recipe)); value == "" || value[0] != '{' {
+		return ai.Result{}, errInvalidAIRecipe
+	}
+	recipes, err := recipe.Import(result.Recipe, "json")
+	if err != nil {
+		return ai.Result{}, errInvalidAIRecipe
+	}
+	draft := recipes[0]
+	machine, _ := data["device"].(domain.DeviceView)
+	if machine.Model != "" {
+		// Keep the editable draft tied to the brewer selected in the request.
+		draft.SourceModel = machine.Model
+	}
+	// Some small models label the final boil as a mash rest.
+	correctGeneratedBoil(&draft)
+	if cfg.Provider == ai.ProviderLocal {
+		if source := localRecipeEditSource(input, data); source != nil {
+			restoreLocalRecipeFields(&draft, *source)
 		}
 	}
-	return result, nil
+	var reference *domain.Recipe
+	if source, ok := data["recipe"].(domain.Recipe); ok {
+		reference = &source
+	}
+	target := draft.SourceModel
+	waterModel := target
+	if target == "z/zymatic" && reference != nil && reference.Provenance != nil && reference.SourceModel == target {
+		// This archive label is shared by two brewers with the same stock keg.
+		// It is not itself a selectable machine or a profile ID.
+		target, waterModel = "", "z"
+	}
+	profiles, _ := data["available_profiles"].([]domain.Profile)
+	if err := validateGeneratedRecipe(draft, target, profiles); err != nil {
+		return ai.Result{}, errInvalidAIRecipe
+	}
+	if err := validateWaterEvidence(result.StartingWater, draft, input.Prompt, reference); err != nil {
+		return ai.Result{}, errInvalidAIRecipe
+	}
+	note, err := recipe.ValidateGeneratedWater(draft, waterModel, result.StartingWater, reference)
+	if err != nil {
+		return ai.Result{}, errInvalidAIRecipe
+	}
+	result.Limitations = append(result.Limitations, note)
+	if !strings.Contains(draft.Notes, note) {
+		draft.Notes = strings.TrimSpace(strings.TrimSpace(draft.Notes) + "\n\n" + note)
+	}
+	if err := s.validateLibraryRecipe(draft); err != nil {
+		// The compiler can quote field names and values from the model.
+		return ai.Result{}, errInvalidAIRecipe
+	}
+	result.Recipe, err = json.Marshal(draft)
+	return result, err
+}
+
+func correctGeneratedBoil(draft *domain.Recipe) {
+	for _, step := range draft.Steps {
+		if (step.Kind == "boil" || step.Kind == "hop") && step.Minutes > 0 && step.TargetC > 0 {
+			return
+		}
+	}
+	if len(draft.Steps) > 0 {
+		last := &draft.Steps[len(draft.Steps)-1]
+		if last.Kind == "mash" && last.TargetC >= 90 && last.Minutes > 0 {
+			last.Kind = "boil"
+		}
+	}
 }
 
 // Only return ingredient drafts that the same compiler used by Send can turn
 // into a supported brewing program. Device commands and native programs are
 // outside the recipe assistant's output format.
-func validateGeneratedRecipe(raw json.RawMessage, target string, profiles []domain.Profile) error {
-	if value := strings.TrimSpace(string(raw)); value == "" || value[0] != '{' {
-		return errors.New("expected one recipe object")
-	}
-	recipes, err := recipe.Import(raw, "json")
-	if err != nil {
-		return err
-	}
-	draft := recipes[0]
+func validateGeneratedRecipe(draft domain.Recipe, target string, profiles []domain.Profile) error {
 	if recipe.IsNative(draft) {
 		return errors.New("expected an ingredient recipe")
 	}
@@ -273,9 +384,6 @@ func validateGeneratedRecipe(raw json.RawMessage, target string, profiles []doma
 	}
 	if !grist || !boiled || (!yeast && strings.TrimSpace(recipe.SourceYeast(draft)) == "") {
 		return errors.New("include fermentables, a named yeast and a timed, heated boil")
-	}
-	if target == "" {
-		target = draft.SourceModel
 	}
 	if len(profiles) == 0 {
 		profiles = recipe.Profiles()
@@ -369,8 +477,8 @@ func (s *Server) aiAssist(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &input) {
 		return
 	}
-	if input.Mode != "recipe" && input.Mode != "live" && input.Mode != "analysis" {
-		s.fail(w, 400, "mode", "Choose recipe, live, or analysis")
+	if input.Mode != "recipe" && input.Mode != "live" && input.Mode != "analysis" && input.Mode != "board" {
+		s.fail(w, 400, "mode", "Choose recipe, live, analysis, or board")
 		return
 	}
 	if input.CatalogID != "" && (input.Mode != "recipe" || input.RecipeID != "") {
@@ -385,6 +493,14 @@ func (s *Server) aiAssist(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, 400, "brew", "Choose a recorded brew to analyze")
 		return
 	}
+	var design boardDesign
+	if input.Mode == "board" {
+		var err error
+		if design, err = boardDraft(input.Design); err != nil {
+			s.fail(w, 422, "invalid_design", err.Error())
+			return
+		}
+	}
 	if len(input.Prompt) > 16000 {
 		s.fail(w, 400, "prompt", "Prompts must not exceed 16000 characters")
 		return
@@ -395,7 +511,9 @@ func (s *Server) aiAssist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var data map[string]any
-	if input.Mode == "live" {
+	if input.Mode == "board" {
+		data, err = s.boardAIContext(design)
+	} else if input.Mode == "live" {
 		s.mu.RLock()
 		d := s.devices[input.DeviceID]
 		s.mu.RUnlock()
@@ -433,9 +551,19 @@ func (s *Server) aiAssist(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.aiMu.Unlock()
 	result, err := s.performAI(r.Context(), cfg, key, input, data)
-	s.recordAdvice(input, result, err)
+	// A design is kept when the owner saves it, not as advice.
+	if input.Mode != "board" {
+		s.recordAdvice(input, result, err)
+	}
 	if err != nil {
-		s.fail(w, 502, "ai_provider", err.Error())
+		code := "ai_provider"
+		switch {
+		case errors.Is(err, ai.ErrNoDesign):
+			code = "ai_design"
+		case errors.Is(err, ai.ErrNoRecipe), errors.Is(err, errInvalidAIRecipe):
+			code = "ai_recipe"
+		}
+		s.fail(w, 502, code, err.Error())
 		return
 	}
 	s.json(w, 200, result)

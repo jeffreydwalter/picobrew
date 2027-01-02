@@ -332,6 +332,53 @@ export interface Conditioning {
     completed_at?: string
   }[]
 }
+export interface KegBeer {
+  name: string
+  brewery: string
+  style: string
+  description: string
+  abv: number | null
+  ibu: number | null
+}
+export interface Keg extends KegBeer {
+  id: string
+  label: string
+  state: 'conditioning' | 'ready' | 'tapped' | 'finished'
+  liters: number | null
+  filled_on: string
+  notes: string
+  brew_id?: string
+  tap?: number
+  tapped_at: string | null
+  finished_at: string | null
+  created_at: string
+  revision: number
+}
+export interface TapList {
+  name: string
+  taps: number
+  guest_board: boolean
+  design?: BoardDesign
+  revision: number
+  kegs: Keg[]
+}
+// The server owns the allowed values. See board_design.go.
+export interface BoardDesign {
+  layout: 'list' | 'cards' | 'centered'
+  font: 'sans' | 'serif' | 'condensed' | 'handwritten' | 'monospace'
+  text_size: 'small' | 'medium' | 'large'
+  tap_numbers: 'plain' | 'circle' | 'block'
+  borders: 'none' | 'line' | 'double' | 'dashed'
+  pattern: 'none' | 'dots' | 'grid' | 'stripes'
+  colors: Record<'background' | 'surface' | 'text' | 'muted' | 'accent' | 'line', string>
+  hidden: ('brewery' | 'style' | 'description' | 'abv' | 'ibu')[]
+}
+export interface TapBoard {
+  name: string
+  demo: boolean
+  design?: BoardDesign
+  taps: { tap: number; beer: KegBeer | null; tapped_at: string | null }[]
+}
 export interface Brew {
   group_id?: string
   group_name?: string
@@ -480,6 +527,8 @@ export interface AISettings {
   auth_mode?: AIAuthMode
   model: string
   key_configured: boolean
+  base_url?: string
+  local_timeout_seconds?: number
   enabled: boolean
   monitor_enabled?: boolean
 }
@@ -506,6 +555,7 @@ export interface AISubscription {
 export interface AIResult {
   text: string
   recipe?: Recipe
+  design?: BoardDesign
   limitations: string[]
 }
 export type Unit = 'F' | 'C'

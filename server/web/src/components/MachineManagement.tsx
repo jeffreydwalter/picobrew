@@ -12,6 +12,7 @@ import { brewerOutputsIdle, isAccessory, preferenceFields, supports } from '../l
 import { api, copyText, errorMessage } from '../lib/api'
 import type { Device } from '../types'
 import { MachineEvents } from './MachineEvents'
+import { ActionsMenu, type ActionItem } from './ActionsMenu'
 import { Button, Confirm, Modal } from './ui'
 
 export function MachineManagement({
@@ -22,6 +23,7 @@ export function MachineManagement({
   preferences,
   preferencesDisabled,
   remove,
+  additionalActions,
 }: {
   device: Device
   testing: boolean
@@ -30,6 +32,7 @@ export function MachineManagement({
   preferences: () => void
   preferencesDisabled?: boolean
   remove: () => void
+  additionalActions?: ActionItem[]
 }) {
   const [open, setOpen] = useState(false)
   const [restart, setRestart] = useState(false)
@@ -88,10 +91,23 @@ export function MachineManagement({
   }
   return (
     <>
-      <Button variant="secondary" aria-haspopup="dialog" onClick={() => setOpen(true)}>
-        <Settings2 size={16} />
-        Manage machine
-      </Button>
+      {additionalActions?.length ? (
+        <ActionsMenu
+          items={[
+            {
+              label: 'Manage machine',
+              icon: <Settings2 size={16} />,
+              onSelect: () => setOpen(true),
+            },
+            ...additionalActions,
+          ]}
+        />
+      ) : (
+        <Button variant="secondary" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+          <Settings2 size={16} />
+          Manage machine
+        </Button>
+      )}
       {open && (
         <Modal
           title="Machine management"

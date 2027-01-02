@@ -44,7 +44,12 @@ test('machine management stays on the Overview and works offline on mobile', asy
   try {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/#/overview')
-    await page.getByRole('button', { name: 'Add machine', exact: true }).click()
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+    await expect(page.getByRole('menuitem', { name: 'Create recipe' })).toHaveAttribute(
+      'href',
+      '#/recipes/new'
+    )
+    await page.getByRole('menuitem', { name: 'Add machine', exact: true }).click()
     let dialog = page.getByRole('dialog', { name: 'Add machine', exact: true })
     await expect(dialog).toBeVisible()
     await expect(page).toHaveURL(/#\/overview$/)
@@ -164,7 +169,8 @@ test('create, revise and import a recipe through the working editor', async ({ p
   ).toBeVisible()
   await expect(page.getByText('Recipe saved to your library.')).toBeVisible()
   await page.getByLabel('Recipe notes').fill('Integration note: retained after save.')
-  await page.getByRole('button', { name: 'Save recipe', exact: true }).click()
+  await page.getByRole('button', { name: 'Actions', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Save recipe', exact: true }).click()
   await page.reload()
   await expect(page.getByLabel('Recipe notes')).toHaveValue(
     'Integration note: retained after save.'
@@ -178,8 +184,8 @@ test('create, revise and import a recipe through the working editor', async ({ p
   await expect(page.getByText('Revision 1', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Close dialog' }).click()
   await page.goto('/#/recipes')
-  await page.getByText('Add recipe', { exact: true }).click()
-  await page.getByRole('button', { name: 'Import recipe', exact: true }).click()
+  await page.getByRole('button', { name: 'Actions', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Import recipe', exact: true }).click()
   await page.getByLabel('Format', { exact: true }).selectOption('json')
   await page.getByLabel('Or paste the recipe').fill(
     JSON.stringify({
@@ -231,9 +237,15 @@ test('brew journal saves notes, exposes all sensor columns and exports', async (
   await page.screenshot({ path: test.info().outputPath('history-desktop.png'), fullPage: true })
   await page.getByRole('button', { name: 'Show raw samples' }).click()
   await expect(page.getByRole('columnheader', { name: 'Flags', exact: true })).toBeVisible()
-  const downloaded = page.waitForEvent('download')
-  await page.getByRole('button', { name: 'CSV', exact: true }).click()
-  expect((await downloaded).suggestedFilename()).toMatch(/\.csv$/)
+  for (const format of ['CSV', 'JSON']) {
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+    const exported = page.waitForEvent('download')
+    await page
+      .getByRole('group', { name: 'Export' })
+      .getByRole('menuitem', { name: format })
+      .click()
+    expect((await exported).suggestedFilename().endsWith('.' + format.toLowerCase())).toBe(true)
+  }
 })
 
 test('settings, API explorer and contextual assistant are functional', async ({ page }) => {
@@ -350,18 +362,23 @@ test('community catalog preserves source schedules through copy, bulk transfer a
       page.getByRole('cell', { name: 'Reach target', exact: true }).first()
     ).toBeVisible()
     await page.getByRole('button', { name: 'Copy to my library', exact: true }).click()
-    await expect(page.getByRole('button', { name: 'Save program', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Actions', exact: true })).toBeVisible()
     recipeID = page.url().split('/recipes/')[1]
     expect(recipeID).toBeTruthy()
     await expect(page.getByLabel('Batch size (L)', { exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Add grain', exact: true })).toHaveCount(0)
     await expect(page.getByRole('heading', { name: 'Z PicoPak adapter' })).toBeVisible()
-    await expect(page.getByRole('cell', { name: 'Reach target', exact: true }).first()).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Edit as a standard Pico program' })).toBeVisible()
+    await expect(
+      page.getByRole('cell', { name: 'Reach target', exact: true }).first()
+    ).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: 'Edit as a standard Pico program' })
+    ).toBeVisible()
     await page
       .getByLabel('Program notes', { exact: true })
       .fill('Copied source schedule, reviewed in browser.')
-    await page.getByRole('button', { name: 'Save program', exact: true }).click()
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Save program', exact: true }).click()
     await expect(page.getByText('PicoPak saved to your library.')).toBeVisible()
     const saved = await (await request.get(`/api/v1/recipes/${recipeID}`)).json()
     expect(saved.native_program).toEqual(original.native_program)
@@ -369,7 +386,8 @@ test('community catalog preserves source schedules through copy, bulk transfer a
     expect(saved.ingredients).toEqual([])
     expect(saved.provenance.catalog_id).toBe('picopak-64')
 
-    await page.getByRole('button', { name: 'Send', exact: true }).click()
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Send', exact: true }).click()
     let dialog = page.getByRole('dialog', { name: 'Send recipes & programs', exact: true })
     await dialog.getByLabel('Transfer to machine', { exact: true }).selectOption(deviceID)
     await dialog.getByRole('button', { name: 'Preview transfer', exact: true }).click()
@@ -422,7 +440,8 @@ test('community catalog preserves source schedules through copy, bulk transfer a
 
     // A second preview preserves the machine edit unless the user elects to update matching IDs.
     await page.goto(`/#/recipes/${recipeID}`)
-    await page.getByRole('button', { name: 'Send', exact: true }).click()
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Send', exact: true }).click()
     dialog = page.getByRole('dialog', { name: 'Send recipes & programs', exact: true })
     await dialog.getByLabel('Transfer to machine', { exact: true }).selectOption(deviceID)
     await dialog.getByRole('button', { name: 'Preview transfer', exact: true }).click()
@@ -490,7 +509,7 @@ test('catalog images, machine guides and program editor fit a mobile screen', as
   const recipeID = (await copied.json()).id
   try {
     await page.goto(`/#/recipes/${recipeID}`)
-    await expect(page.getByRole('button', { name: 'Save program', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Actions', exact: true })).toBeVisible()
     const bounds = await page.evaluate(() => ({
       scroll: document.documentElement.scrollWidth,
       width: innerWidth,
@@ -534,7 +553,8 @@ test('appearance follows the system, remembers overrides, and applies to the mac
     await expect(info.getByText(label)).toBeVisible()
   await page.setViewportSize({ width: 360, height: 740 })
   await expect.poll(() => panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
-  await page.getByRole('button', { name: 'Manage machine' }).click()
+  await page.getByRole('button', { name: 'Actions', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Manage machine' }).click()
   await page.getByRole('button', { name: 'Brewer preferences' }).click()
   await expect(page.getByRole('dialog')).toBeVisible()
   await page.goto('/#/settings')
@@ -705,7 +725,8 @@ test('send a recipe and start it directly from the Hub', async ({ page, request 
     )
     await page.goto('/#/recipes')
     await page.getByRole('link', { name: /Weekend Pale/ }).click()
-    await page.getByRole('button', { name: 'Send', exact: true }).click()
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Send', exact: true }).click()
     await page.getByLabel('Target machine').selectOption(id)
     await page.getByRole('button', { name: 'Preview recipe' }).click()
     const receipt = page.waitForResponse((response) =>

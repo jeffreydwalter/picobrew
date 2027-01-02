@@ -1,0 +1,21 @@
+.authoring-draft {
+  margin-block: 0.5rem 1rem;
+  color: var(--hub-muted);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+
+  .authoring-draft-preview {
+    max-width: 100%;
+    summary {
+      cursor: pointer;
+      color: var(--hub-accent);
+    }
+    pre {
+      white-space: pre-wrap;
+      overflow: auto;
+      max-height: 12rem;
+      padding: 0.75rem;
+      background: var(--hub-inset);
+    }
+  }
+}

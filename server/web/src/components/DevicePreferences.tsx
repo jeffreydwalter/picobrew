@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useHub, useResource } from '../context'
 import { api, errorMessage } from '../lib/api'
 import { isAccessory, preferenceFields } from '../lib/capabilities'
@@ -6,29 +6,70 @@ import type { DeviceSettings } from '../types'
 import { Button, ErrorBanner, Field, Loading, Modal } from './ui'
 import { PicoStillLink } from './PicoStillLink'
 import { HubConnectionSettings } from './HubConnectionSettings'
+import { useAuthoringDraft } from './AuthoringDraft'
+
+const preferenceKeys = ['temperature_unit', 'language', 'auto_cycle', 'detailed_status'] as const
+type Preferences = Partial<DeviceSettings>
+
+function validPreference(key: string, value: unknown) {
+  if (key === 'temperature_unit') return value === 'F' || value === 'C'
+  if (key === 'language') return value === 'en' || value === 'es' || value === 'fr'
+  return (key === 'auto_cycle' || key === 'detailed_status') && typeof value === 'boolean'
+}
 
 export function DevicePreferences({ id, onClose }: { id: string; onClose: () => void }) {
+  return <PreferencesDialog key={id} id={id} onClose={onClose} />
+}
+
+function PreferencesDialog({ id, onClose }: { id: string; onClose: () => void }) {
   const hub = useHub()
   const device = hub.devices.find((item) => item.id === id)
-  const fields = preferenceFields(device)
+  const declared = preferenceFields(device)
+  const fields = preferenceKeys.filter((key) => declared.includes(key))
   const resource = useResource<Partial<DeviceSettings>>(
     device?.online && fields.length ? `/devices/${id}/settings` : null
   )
-  const [form, setForm] = useState<Partial<DeviceSettings> | null>(null)
+  const baseline: Preferences = Object.fromEntries(
+    fields
+      .filter((key) => validPreference(key, resource.data?.[key]))
+      .map((key) => [key, resource.data?.[key]])
+  )
+  const [edits, setEdits] = useState<Preferences>({})
+  const form = { ...baseline, ...edits }
+  const changes = Object.fromEntries(
+    fields.filter((key) => form[key] !== baseline[key]).map((key) => [key, form[key]])
+  )
+  const dirty = Object.keys(changes).length > 0
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  useEffect(() => {
-    if (resource.data) setForm(resource.data)
-  }, [resource.data])
+  const draft = useAuthoringDraft<Preferences>({
+    scope: 'device-preferences',
+    record: id,
+    revision: JSON.stringify([fields, baseline]),
+    value: changes,
+    dirty,
+    enabled: !!device?.online && !!resource.data && fields.length > 0,
+    restore: setEdits,
+    discard: () => setEdits({}),
+    validate: (value) =>
+      !!value &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      Object.entries(value).every(([key, entry]) => validPreference(key, entry)),
+  })
   async function save() {
-    if (!form) return
+    if (busy || !dirty) return
     setBusy(true)
     setError('')
     try {
-      const body = Object.fromEntries(Object.entries(form).filter(([key]) => fields.includes(key)))
-      await api(`/devices/${id}/settings`, { method: 'PATCH', body })
+      const saved = await api<Preferences>(`/devices/${id}/settings`, {
+        method: 'PATCH',
+        body: changes,
+      })
+      draft.clear()
+      resource.setData(saved)
+      setEdits({})
       hub.notify('Device preferences saved.')
-      resource.reload()
     } catch (error) {
       setError(errorMessage(error))
     } finally {
@@ -42,20 +83,22 @@ export function DevicePreferences({ id, onClose }: { id: string; onClose: () => 
       wide
     >
       <ErrorBanner message={error || resource.error} />
-      {device?.online && form && fields.length > 0 ? (
+      {device?.online && resource.data && fields.length > 0 ? (
         <div className="settings-row compact">
           <div>
             <h3>Device preferences</h3>
             <p>Saved on the device.</p>
           </div>
           <div className="settings-fields">
+            {draft.notice}
             <div className="form-grid">
               {fields.includes('temperature_unit') && (
                 <Field label="Temperature unit">
                   <select
+                    disabled={busy}
                     value={form.temperature_unit || 'F'}
                     onChange={(event) =>
-                      setForm({ ...form, temperature_unit: event.target.value as 'F' | 'C' })
+                      setEdits({ ...edits, temperature_unit: event.target.value as 'F' | 'C' })
                     }
                   >
                     <option value="F">Fahrenheit (°F)</option>
@@ -66,8 +109,9 @@ export function DevicePreferences({ id, onClose }: { id: string; onClose: () => 
               {fields.includes('language') && (
                 <Field label="Front-panel language">
                   <select
+                    disabled={busy}
                     value={form.language || 'en'}
-                    onChange={(event) => setForm({ ...form, language: event.target.value })}
+                    onChange={(event) => setEdits({ ...edits, language: event.target.value })}
                   >
                     <option value="en">English</option>
                     <option value="es">Español</option>
@@ -80,8 +124,9 @@ export function DevicePreferences({ id, onClose }: { id: string; onClose: () => 
               <label className="check-field">
                 <input
                   type="checkbox"
+                  disabled={busy}
                   checked={form.auto_cycle === true}
-                  onChange={(event) => setForm({ ...form, auto_cycle: event.target.checked })}
+                  onChange={(event) => setEdits({ ...edits, auto_cycle: event.target.checked })}
                 />
                 Automatically cycle brew status screens
               </label>
@@ -90,13 +135,16 @@ export function DevicePreferences({ id, onClose }: { id: string; onClose: () => 
               <label className="check-field">
                 <input
                   type="checkbox"
+                  disabled={busy}
                   checked={form.detailed_status === true}
-                  onChange={(event) => setForm({ ...form, detailed_status: event.target.checked })}
+                  onChange={(event) =>
+                    setEdits({ ...edits, detailed_status: event.target.checked })
+                  }
                 />
                 Show detailed status
               </label>
             )}
-            <Button disabled={busy} onClick={() => void save()}>
+            <Button disabled={busy || !dirty} onClick={() => void save()}>
               {busy ? 'Saving…' : 'Save preferences'}
             </Button>
           </div>

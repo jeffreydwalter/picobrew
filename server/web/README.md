@@ -72,7 +72,7 @@ npm run test:browser
 Playwright builds and starts an isolated Go demo server in a temporary data
 directory, then cleans it up. Set `GO_BINARY` if Go is not on PATH. To test an
 already running simulation server, set `HUB_TEST_URL`; every test verifies demo
-mode before any mutation. Tests create simulation recipes and update journal
+mode before any mutation. Local-model browser tests use the suite-owned Hub because the model fixture shares its loopback network and changes its saved endpoint. Tests create simulation recipes and update journal
 notes, and never require physical brewing hardware. Playwright uses its bundled Chromium by default; set `CHROMIUM_PATH` to use a
 system Chromium executable (for example `/usr/bin/chromium`). The suite exercises desktop/mobile navigation,
 front-panel rendering, recipe creation/import/revisions, notes and ratings,

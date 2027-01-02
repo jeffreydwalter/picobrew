@@ -74,7 +74,7 @@ func CompileStockZCloud(saved domain.Recipe, profile domain.Profile, id int32) (
 		if err := ValidateCapacity(plan.Recipe, hardware); err != nil {
 			return review, err
 		}
-		water := startingKegWater(plan.Recipe)
+		water := StartingKegWater(plan.Recipe)
 		if water <= 0 {
 			return review, errors.New("add starting keg water to the recipe before publishing it to a stock Z")
 		}

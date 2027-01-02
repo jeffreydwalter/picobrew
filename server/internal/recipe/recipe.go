@@ -271,33 +271,46 @@ func mashLoadKG(in domain.Ingredient) float64 {
 	return in.Amount
 }
 
-// BeerXML water profiles, mash infusions and sparge additions can describe
-// different quantities. Only sum water identified as a starting charge.
-func startingKegWater(r domain.Recipe) float64 {
-	var liters, legacyLiters float64
-	var waterEntries int
+// StartingKegWater sums only the water explicitly identified as part of the
+// initial brew keg charge, including the Hub’s archived and legacy markers.
+func StartingKegWater(r domain.Recipe) float64 {
+	waterEntries := waterRowCount(r)
+	var liters float64
 	for _, in := range r.Ingredients {
-		if in.Kind != "water" || in.Unit != "L" {
-			continue
-		}
-		waterEntries++
-		switch strings.ToLower(strings.TrimSpace(in.Use)) {
-		case "starting keg":
+		if startingWaterRow(in, waterEntries) {
 			liters += in.Amount
-		case "mash":
-			switch strings.ToLower(strings.TrimSpace(in.Name)) {
-			case "source starting water", "scaled source water (reference)", "starting keg water":
-				liters += in.Amount
-			case "brewing water":
-				// Older Hub estimators created a single row with this label.
-				legacyLiters = in.Amount
-			}
 		}
-	}
-	if waterEntries == 1 {
-		liters += legacyLiters
 	}
 	return liters
+}
+
+func waterRowCount(r domain.Recipe) int {
+	count := 0
+	for _, in := range r.Ingredients {
+		if in.Kind == "water" && in.Unit == "L" {
+			count++
+		}
+	}
+	return count
+}
+
+func startingWaterRow(in domain.Ingredient, waterEntries int) bool {
+	if in.Kind != "water" || in.Unit != "L" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(in.Use)) {
+	case "starting keg":
+		return true
+	case "mash":
+		switch strings.ToLower(strings.TrimSpace(in.Name)) {
+		case "source starting water", "scaled source water (reference)", "starting keg water":
+			return true
+		case "brewing water":
+			// Older Hub estimators created a single row with this label.
+			return waterEntries == 1
+		}
+	}
+	return false
 }
 
 func stockKegFillLimit(model string) float64 {
@@ -307,7 +320,7 @@ func stockKegFillLimit(model string) float64 {
 		return (1 + 6.0/16) * usGallonLiters // Pico S and Pro stock brew-keg fill line.
 	case "pico-c":
 		return 5.2 // C brew keg mark.
-	case "z", "zymatic":
+	case "z", "z-series", "zymatic":
 		return 4.27 * usGallonLiters // Manufacturer brew sheet for a stock 5-US-gal keg.
 	}
 	return 0
@@ -322,14 +335,11 @@ func ValidateCapacity(r domain.Recipe, profile domain.Profile) error {
 		return fmt.Errorf("batch exceeds the %.3g L limit for %s", profile.BatchLiters, profile.Name)
 	}
 
-	if fill := startingKegWater(r); fill > 0 {
-		limit := stockKegFillLimit(profile.ID)
-		if limit == 0 {
-			return fmt.Errorf("no working keg fill is available for %s", profile.Name)
-		}
-		if fill > limit+1e-9 {
-			return fmt.Errorf("starting keg water %.2f L exceeds the %.2f L working fill for %s", fill, limit, profile.Name)
-		}
+	if profile.ID == "" && StartingKegWater(r) > 0 {
+		return errors.New("no working keg fill is available for an unspecified profile")
+	}
+	if err := ValidateStartingWater(r, profile.ID); err != nil {
+		return err
 	}
 	if profile.MaxSteps > 0 && len(r.Steps) > profile.MaxSteps {
 		return fmt.Errorf("recipe has %d steps; configured profile allows %d", len(r.Steps), profile.MaxSteps)
@@ -678,7 +688,7 @@ func fittingBatch(r domain.Recipe, p domain.Profile) (float64, string) {
 		scale = p.MaxHopSlotG / peak
 		reason = fmt.Sprintf("The %g-minute addition fills its %.3g g slot.", minute, p.MaxHopSlotG)
 	}
-	if fill, limit := startingKegWater(r), stockKegFillLimit(p.ID); fill > 0 && limit > 0 && limit/fill < scale {
+	if fill, limit := StartingKegWater(r), stockKegFillLimit(p.ID); fill > 0 && limit > 0 && limit/fill < scale {
 		scale = limit / fill
 		reason = fmt.Sprintf("The starting water fills the stock brew keg to its %.2f L planning limit.", limit)
 	}

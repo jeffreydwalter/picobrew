@@ -58,6 +58,7 @@ type runtimeDevice struct {
 }
 type Server struct {
 	groupMu                   sync.Mutex
+	tapMu                     sync.Mutex
 	discovery                 lanDiscoveryState
 	pairings                  map[string]*machinePairing // guarded by deviceMu
 	newPairingClient          func(string) (registrationPairer, error)
@@ -269,6 +270,7 @@ func (s *Server) routes() http.Handler {
 		r.Post("/auth/login", s.login)
 		r.Post("/telemetry", s.ingestTelemetry)
 		r.Get("/telemetry/receiver", s.telemetryReceiverProbe)
+		r.Get("/tap-board", s.guestTapBoard)
 		r.Group(func(r chi.Router) {
 			r.Use(s.authenticate)
 			r.Post("/auth/logout", s.logout)
@@ -372,6 +374,13 @@ func (s *Server) routes() http.Handler {
 			r.Patch("/brews/{id}", s.updateBrew)
 			r.Post("/brews/{id}/conditioning", s.updateConditioning)
 			r.Get("/brews/{id}/export", s.exportBrew)
+			r.Get("/taps", s.tapList)
+			r.Put("/taps", s.tapList)
+			r.Put("/taps/design", s.saveBoardDesign)
+			r.Put("/taps/{tap}", s.changeTap)
+			r.Post("/kegs", s.saveKeg)
+			r.Put("/kegs/{id}", s.saveKeg)
+			r.Delete("/kegs/{id}", s.saveKeg)
 			r.Get("/events", s.events)
 			r.Get("/ai/subscription", s.aiSubscription)
 			r.Delete("/ai/subscription", s.aiSubscription)

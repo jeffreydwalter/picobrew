@@ -100,7 +100,7 @@ describe('UI interactions against the real isolated Go simulator', () => {
     await screen.findByRole('heading', { name: 'Brewery' }, pageTransitionWait)
     await waitFor(() => expect(document.querySelectorAll('.machine-card').length).toBe(3))
     await user.click(screen.getAllByRole('link', { name: /^Open .+ controls$/ })[0])
-    await screen.findByRole('heading', { name: 'Simulator controls' })
+    await screen.findByRole('heading', { name: 'Simulator controls' }, pageTransitionWait)
     expect(document.querySelector('.front-panel canvas')?.getAttribute('aria-label')).toBe(
       'Simulated Pico OLED display'
     )
@@ -108,15 +108,18 @@ describe('UI interactions against the real isolated Go simulator', () => {
     await waitFor(() => expect(down.disabled).toBe(false))
     await user.click(down)
     await waitFor(() => expect(down.disabled).toBe(false))
-    expect(
-      screen.getByRole('button', { name: /^(lock outputs|stop and lock outputs)$/i })
-    ).toBeTruthy()
+    const lockName = /^(lock outputs|stop and lock outputs)$/i
+    expect(screen.getByRole('button', { name: lockName })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Actions' }))
+    expect(screen.getByRole('menuitem', { name: lockName })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Manage machine' })).toBeTruthy()
   })
   it('manages an offline machine from Overview and its detail page while retaining brew history', async () => {
     let id = ''
     try {
       await open('/overview')
-      await user.click(await screen.findByRole('button', { name: 'Add machine' }))
+      await user.click(await screen.findByRole('button', { name: 'Actions' }))
+      await user.click(screen.getByRole('menuitem', { name: 'Add machine' }))
       let dialog = await screen.findByRole('dialog', { name: 'Add machine' })
       expect(window.location.hash).toBe('#/overview')
       await user.type(within(dialog).getByLabelText('Machine name'), 'DOM management brewer')
@@ -186,7 +189,8 @@ describe('UI interactions against the real isolated Go simulator', () => {
       const brew = brews.find((item: any) => item.device_id === id)
       expect(brew.sample_count).toBeGreaterThan(0)
 
-      await user.click(screen.getByRole('button', { name: 'Manage machine' }))
+      await user.click(await screen.findByRole('button', { name: 'Actions' }))
+      await user.click(screen.getByRole('menuitem', { name: 'Manage machine' }))
       await user.click(screen.getByRole('button', { name: 'Edit connection' }))
       dialog = await screen.findByRole('dialog', { name: 'Edit machine connection' })
       await user.click(within(dialog).getByLabelText('Monitor this machine'))
@@ -212,7 +216,7 @@ describe('UI interactions against the real isolated Go simulator', () => {
   })
   it('creates and saves a canonical recipe through the editor', async () => {
     await open('/recipes/new?mode=batch')
-    await screen.findByRole('heading', { name: 'What will you brew next?' })
+    await screen.findByRole('heading', { name: 'What will you brew next?' }, pageTransitionWait)
     await user.type(screen.getByLabelText('Recipe name', { exact: true }), 'DOM test porter')
     await user.type(screen.getByLabelText('Tags', { exact: true }), 'dom, porter')
     await user.click(screen.getByRole('button', { name: 'Add grain' }))
@@ -232,7 +236,8 @@ describe('UI interactions against the real isolated Go simulator', () => {
       unit: 'kg',
     })
     await user.type(screen.getByLabelText('Recipe notes'), 'Actual backend persistence.')
-    await user.click(screen.getByRole('button', { name: 'Save recipe' }))
+    await user.click(screen.getByRole('button', { name: 'Actions' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Save recipe' }))
     await waitFor(async () => {
       const stored = await (await originalFetch(origin + `/api/v1/recipes/${saved.id}`)).json()
       expect(stored.notes).toBe('Actual backend persistence.')
@@ -306,11 +311,11 @@ describe('community catalog and local recipe slots', () => {
         await originalFetch(origin + `/api/v1/devices/${deviceID}/recipes`)
       ).json()
       await open('/catalog?kind=native-program&q=Pico%20Pale')
-      await user.click(await screen.findByRole('button', { name: 'Pico Pale' }))
+      await user.click(await screen.findByRole('button', { name: 'Pico Pale' }, pageTransitionWait))
       await screen.findByRole('heading', { name: 'The original machine schedule' })
       expect(screen.getAllByRole('cell', { name: 'Reach target' }).length).toBeGreaterThan(0)
       await user.click(screen.getByRole('button', { name: 'Copy to my library' }))
-      await screen.findByRole('button', { name: 'Save program' })
+      await screen.findByRole('button', { name: 'Actions' })
       recipeID = window.location.hash.split('/recipes/')[1]
       expect(recipeID).toBeTruthy()
       expect(screen.queryByLabelText('Batch size (L)', { exact: true })).toBeNull()
@@ -328,7 +333,8 @@ describe('community catalog and local recipe slots', () => {
         screen.getByLabelText('Program notes', { exact: true }),
         'Exact original program retained.'
       )
-      await user.click(screen.getByRole('button', { name: 'Save program' }))
+      await user.click(screen.getByRole('button', { name: 'Actions' }))
+      await user.click(screen.getByRole('menuitem', { name: 'Save program' }))
       await screen.findByText('PicoPak saved to your library.')
       const saved = await (await originalFetch(origin + `/api/v1/recipes/${recipeID}`)).json()
       expect(saved.native_program).toEqual(original.native_program)
@@ -338,7 +344,8 @@ describe('community catalog and local recipe slots', () => {
       expect(saved.provenance.catalog_id).toBe('picopak-64')
       expect(saved.notes).toBe('Exact original program retained.')
 
-      await user.click(screen.getByRole('button', { name: 'Send' }))
+      await user.click(screen.getByRole('button', { name: 'Actions' }))
+      await user.click(screen.getByRole('menuitem', { name: 'Send' }))
       let dialog = await screen.findByRole('dialog', { name: 'Send recipes & programs' })
       await user.selectOptions(
         within(dialog).getByLabelText('Transfer to machine', { exact: true }),
@@ -398,25 +405,21 @@ describe('community catalog and local recipe slots', () => {
 
       window.location.hash = `/recipes/${recipeID}`
       const convert = await screen.findByRole('button', { name: 'Edit as a standard Pico program' })
-      const confirmation = vi
-        .spyOn(window, 'confirm')
-        .mockReturnValueOnce(false)
-        .mockReturnValueOnce(true)
-      try {
-        await user.click(convert)
-        expect(screen.getByRole('heading', { name: 'Z PicoPak adapter' })).toBeTruthy()
-        await user.click(convert)
-        expect(confirmation).toHaveBeenCalledTimes(2)
-      } finally {
-        confirmation.mockRestore()
-      }
+      await user.click(convert)
+      const conversionDialog = () =>
+        screen.getByRole('dialog', { name: 'Edit as a standard Pico program?' })
+      await user.click(within(conversionDialog()).getByRole('button', { name: 'Cancel' }))
+      expect(screen.getByRole('heading', { name: 'Z PicoPak adapter' })).toBeTruthy()
+      await user.click(convert)
+      await user.click(within(conversionDialog()).getByRole('button', { name: 'Convert program' }))
       expect(
         (screen.getByLabelText('Step 1 hold (min)', { exact: true }) as HTMLInputElement).value
       ).toBe('0')
       const secondHold = screen.getByLabelText('Step 2 hold (min)', { exact: true })
       await user.clear(secondHold)
       await user.type(secondHold, '12')
-      await user.click(screen.getByRole('button', { name: 'Save program' }))
+      await user.click(screen.getByRole('button', { name: 'Actions' }))
+      await user.click(screen.getByRole('menuitem', { name: 'Save program' }))
       const standardSteps = original.native_program.steps.map(
         (step: { minutes: number }, i: number) => (i === 1 ? { ...step, minutes: 12 } : step)
       )
@@ -430,7 +433,8 @@ describe('community catalog and local recipe slots', () => {
       })
       const source = await (await originalFetch(origin + '/api/v1/catalog/picopak-64')).json()
       expect(source.native_program).toEqual(original.native_program)
-      await user.click(screen.getByRole('button', { name: 'Send' }))
+      await user.click(screen.getByRole('button', { name: 'Actions' }))
+      await user.click(screen.getByRole('menuitem', { name: 'Send' }))
       dialog = await screen.findByRole('dialog', { name: 'Send recipes & programs' })
       await user.selectOptions(
         within(dialog).getByLabelText('Transfer to machine', { exact: true }),

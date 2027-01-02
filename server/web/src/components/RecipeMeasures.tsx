@@ -1,13 +1,14 @@
 import { createContext, useContext, useState, type ReactNode } from 'react'
 import { formatQuantity } from '../lib/recipeDisplay'
 import { Field } from './ui'
+import { readPreference, writePreference } from '../lib/browserPreference'
 
 const Measures = createContext({ us: false, change: (_value: boolean) => {} })
 export function RecipeMeasures({ children }: { children: ReactNode }) {
-  const [us, setUS] = useState(() => localStorage.getItem('hub-recipe-measures') === 'us')
+  const [us, setUS] = useState(() => readPreference('hub-recipe-measures') === 'us')
   function change(value: boolean) {
     setUS(value)
-    localStorage.setItem('hub-recipe-measures', value ? 'us' : 'metric')
+    writePreference('hub-recipe-measures', value ? 'us' : 'metric')
   }
   return <Measures.Provider value={{ us, change }}>{children}</Measures.Provider>
 }

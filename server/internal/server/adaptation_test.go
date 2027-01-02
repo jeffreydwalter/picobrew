@@ -244,11 +244,7 @@ func TestGeneratedRecipesUseTheSameProgramChecksAsSend(t *testing.T) {
 	}
 	check := func(target string, wantOK bool) {
 		t.Helper()
-		b, err := json.Marshal(r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = validateGeneratedRecipe(b, target, nil); (err == nil) != wantOK {
+		if err := validateGeneratedRecipe(r, target, nil); (err == nil) != wantOK {
 			t.Fatalf("target %s: %v", target, err)
 		}
 	}

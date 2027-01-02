@@ -3,12 +3,30 @@ import { useHub, useResource } from '../context'
 import { api, errorMessage } from '../lib/api'
 import { liveReadingsStatus } from '../lib/utils'
 import type { Device, Telemetry } from '../types'
+import { useAuthoringDraft } from './AuthoringDraft'
 import { Button, ErrorBanner, Field } from './ui'
 
 type ConnectionFields = Pick<Telemetry, 'enabled' | 'host' | 'port'>
 
 function fields(value?: Partial<ConnectionFields>): ConnectionFields {
   return { enabled: value?.enabled ?? false, host: value?.host || '', port: value?.port || 8080 }
+}
+
+// Receivers accept hostnames or IPv4 addresses. A pasted URL can contain credentials.
+function draftHost(host: string) {
+  return /^[a-z\d.-]*$/i.test(host) ? host : ''
+}
+
+function isConnectionDraft(value: unknown): value is ConnectionFields {
+  if (!value || typeof value !== 'object') return false
+  const v = value as Partial<ConnectionFields>
+  return (
+    typeof v.enabled === 'boolean' &&
+    typeof v.host === 'string' &&
+    v.host.length <= 127 &&
+    draftHost(v.host) === v.host &&
+    Number.isFinite(v.port)
+  )
 }
 
 export function HubConnectionSettings({ device }: { device: Device }) {
@@ -52,10 +70,32 @@ function ConnectionForm({ device }: { device: Device }) {
   }
 
   function edit(next: ConnectionFields) {
-    dirty.current = true
+    dirty.current = JSON.stringify(next) !== JSON.stringify(baseline)
+    if (!dirty.current) draft.clear()
     setForm(next)
     setError('')
   }
+
+  const baseline = fields(status)
+  const baselineReady =
+    loaded ||
+    (typeof status?.enabled === 'boolean' &&
+      typeof status.host === 'string' &&
+      typeof status.port === 'number')
+  const draft = useAuthoringDraft({
+    scope: 'receiver-settings',
+    record: device.id,
+    revision: JSON.stringify({ ...baseline, host: draftHost(baseline.host) }),
+    value: { ...form, host: draftHost(form.host) },
+    // Fetch the current receiver before recovering a previous visit. A user who
+    // edits the fleet's snapshot during that fetch can still leave immediately.
+    enabled: loaded || (dirty.current && baselineReady),
+    dirty: dirty.current,
+    restore: (value: ConnectionFields) =>
+      edit({ enabled: value.enabled, host: value.host, port: value.port }),
+    discard: () => edit(baseline),
+    validate: isConnectionDraft,
+  })
 
   async function save(useHubReceiver = false) {
     if (busy || connection.loading || !loaded) return
@@ -69,6 +109,7 @@ function ConnectionForm({ device }: { device: Device }) {
       setForm(fields(result))
       setStatus(result)
       dirty.current = false
+      draft.clear()
       await hub.refresh()
       hub.notify('Connection saved.')
     } catch (error) {
@@ -96,7 +137,7 @@ function ConnectionForm({ device }: { device: Device }) {
                 value={form.host}
                 required={form.enabled}
                 maxLength={127}
-                disabled={busy}
+                disabled={busy || !baselineReady}
                 onChange={(event) => edit({ ...form, host: event.target.value })}
               />
             </Field>
@@ -107,7 +148,7 @@ function ConnectionForm({ device }: { device: Device }) {
                 max="65535"
                 required
                 value={form.port}
-                disabled={busy}
+                disabled={busy || !baselineReady}
                 onChange={(event) => edit({ ...form, port: Number(event.target.value) })}
               />
             </Field>
@@ -116,7 +157,7 @@ function ConnectionForm({ device }: { device: Device }) {
             <input
               type="checkbox"
               checked={form.enabled}
-              disabled={busy}
+              disabled={busy || !baselineReady}
               onChange={(event) => edit({ ...form, enabled: event.target.checked })}
             />
             Send live readings
@@ -136,13 +177,17 @@ function ConnectionForm({ device }: { device: Device }) {
               </Button>
             )}
           </div>
-          {(dirty.current || connection.loading || !connection.error) && (
+          {draft.notice}
+          {form.host !== draftHost(form.host) && (
+            <p className="help-text">
+              Enter a hostname or IPv4 address to include it in the draft.
+            </p>
+          )}
+          {!dirty.current && (connection.loading || !connection.error) && (
             <p className="help-text" role="status">
-              {dirty.current
-                ? 'Unsaved changes.'
-                : connection.loading
-                  ? 'Loading saved connection…'
-                  : (device.model === 'picoferm' && status?.message) || liveReadingsStatus(status)}
+              {connection.loading
+                ? 'Loading saved connection…'
+                : (device.model === 'picoferm' && status?.message) || liveReadingsStatus(status)}
             </p>
           )}
           <ErrorBanner

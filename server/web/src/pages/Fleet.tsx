@@ -15,6 +15,7 @@ import {
   KeyRound,
 } from 'lucide-react'
 import { useHub, useResource } from '../context'
+import { ActionsMenu } from '../components/ActionsMenu'
 import type { BrewDetail, Device, FirmwareUpdates } from '../types'
 import {
   Badge,
@@ -107,16 +108,12 @@ export default function Fleet({
           .filter(Boolean)
           .join(' · ')}
         actions={
-          <>
-            <Button variant="secondary" onClick={() => setEditing('new')}>
-              <Plus size={16} />
-              Add machine
-            </Button>
-            <Button onClick={() => navigate('/recipes/new')}>
-              <Plus size={16} />
-              Create recipe
-            </Button>
-          </>
+          <ActionsMenu
+            items={[
+              { label: 'Add machine', icon: <Plus size={16} />, onSelect: () => setEditing('new') },
+              { label: 'Create recipe', icon: <Plus size={16} />, href: '#/recipes/new' },
+            ]}
+          />
         }
       />
       {updates.data?.notices?.map((n) => (
